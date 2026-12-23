@@ -364,7 +364,6 @@ class dataset_image:
     def to_paddleOCR(
             self, path: str | Path,
             remove_overrides: bool = True,
-            prevent_karaoke: bool = True,
         ) -> None:
         """Append this entry to a PaddleOCR-compatible .txt dataset file.
         
@@ -383,12 +382,8 @@ class dataset_image:
 
             text: str = event.Event.text
             if remove_overrides:
-                l_text = len(text)
                 text = re.sub(r'\{.*?\}', '', text)
                 # text = re.sub(r'(?<!\.)\.{3}(?!\.)', '…', text, flags=re.MULTILINE)
-                if prevent_karaoke and l_text > 15 and len(text) < 3:
-                    # karaoke a often 99% overrides and 1 or 2 real letters
-                    continue
             line_doc = {"transcription": text, "points": event.Boxes.full_box}
             if event.baseline_Boxes is not None:
                 line_doc['baseline_points'] = event.baseline_Boxes.full_box

@@ -1,5 +1,8 @@
 # AGENTS.md
 
+> Lire aussi [NOTES.md](NOTES.md) avant de toucher au dataset ou à l'entraînement : problèmes rencontrés, mesures et
+> pièges déjà identifiés.
+
 ## But du projet
 
 Générer des datasets synthétiques pour **fine-tuner PaddleOCR (détection + reconnaissance) sur des sous-titres
@@ -70,12 +73,14 @@ Le paquet `PaddleOCRAnimation/` produit des données ; l'entraînement se fait d
 - **Rec : `max_text_length: 25` gardé** pour le premier fine-tune v6.
   - Le paramètre ne sert pas à l'inférence : la tête MultiHead ne renvoie que la sortie CTC en éval.
   - Il est couplé à la largeur d'entraînement de 320 px.
-  - Les lignes de plus de 25 caractères sont ignorées en silence à l'entraînement.
+  - Les lignes de plus de 23 caractères sont ignorées en silence à l'entraînement (l'encodeur NRTR réserve 2 places).
   - Le monter implique de doubler la largeur (`RecConAug.image_shape`, `scales`), mais **jamais** le `RecResizeImg`
     de l'`Eval`, dont la valeur est exportée et fixe la largeur minimale à l'inférence.
 - **Rec : dictionnaire `ppocr/utils/dict/ppocrv6_dict.txt`** (celui du modèle v6) et `use_space_char: true`. Un autre
   dictionnaire change la taille de la dernière couche, qui est alors initialisée au hasard sans erreur. Vérifier
   l'absence de `not in model` ou `shape mismatch` dans le log.
+- **Dataset : ne jamais retirer une étiquette en laissant le texte visible**, sinon le det apprend à l'ignorer. Mieux
+  vaut sauter l'image entière, comme pour le karaoké découpé (`is_split_karaoke`).
 - **Méthode** : partir des configs officielles, ne changer qu'un paramètre à la fois et le mesurer.
   - Candidat suivant si les mots sont collés : `RecConAug` (`prob: 0`). Il concatène deux crops sans insérer d'espace
     dans le label.
@@ -97,9 +102,10 @@ python -m pytest tests/sub_test.py::test_sort_event
 
 **Créer un dataset**, en Python :
 ```python
-create_ocr_dataset(main_mkv_path=..., train_test_split=0.9)
+create_ocr_dataset(main_mkv_path=..., dataset_path=..., padding=0.1, p_timing=0.01)
 ```
-Le dossier `dataset/` (ignoré par git) est créé dans le répertoire courant, avec `det_images/`, `extracted_subs/` et
+Un appel pour le train et un pour le test, avec des séries différentes (voir `NOTES.md`). Sans `dataset_path`,
+le dossier `dataset/` (ignoré par git) est créé dans le répertoire courant, avec `det_images/`, `extracted_subs/` et
 `attachements/`.
 
 **Entraîner** depuis la racine du clone PaddleOCR (v3.7 minimum, nécessaire pour PP-OCRv6) :
@@ -113,6 +119,9 @@ PYTHONPATH="$PWD" python tools/train.py -c ../PaddleOCRAnime/fine_tunning_paddle
 
 ## Environnement
 
-- L'entraînement tourne sur un PC fixe sous Windows avec WSL, et les MKV sont souvent sous `/mnt/c` ou `/mnt/d`.
-  Plusieurs chemins absolus sont codés en dur (`/home/maxim/...`, `D:\...`) : ce sont ceux de cette machine.
+- PC fixe sous Ubuntu (RTX 4070 Ti Super 16 Go). Les MKV sont dans `/mnt/disque_video/Téléchargement/Dataser`.
+- Les chemins absolus codés en dur (`/home/maxim/...`, `C:\...`, `D:\...`) datent de l'ancienne installation Windows +
+  WSL et ne sont plus valables.
+- Ce dépôt est maintenant cloné sous le nom `PaddleOCRAnimation`, alors que les configs v5 et les commandes utilisent
+  `../PaddleOCRAnime` : adapter les chemins avant de lancer un entraînement.
 - Le code et les commentaires mélangent français et anglais. Les docstrings récentes sont en anglais (style Google).

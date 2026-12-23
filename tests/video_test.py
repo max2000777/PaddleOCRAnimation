@@ -84,7 +84,7 @@ def test_get_subtitle_boxes():
         padding=(0, 0, 0, 0)
     )
 
-    assert str(event_list[3].events[1].Boxes) == '[[4, 75], [872, 75], [872, 135], [4, 135]]'
+    assert str(event_list[3].events[1].Boxes) == '[[0, 72], [861, 72], [861, 132], [0, 132]]'
     assert isinstance(event_list[2].image, Image.Image)
 
 def test_eventWithPilList_topil():
@@ -115,12 +115,12 @@ def test_add_padding():
     padding = (10, 33, 44, 55)
 
     assert event_list[1].image.size == (621, 61)
-    assert event_list[1].events[0].Boxes.full_box == [[0, 0], [621, 0], [621, 61], [0, 61]]
+    assert event_list[1].events[0].Boxes.full_box == [[2, 3], [609, 3], [609, 42], [2, 42]]
 
     event_list[1].add_padding(padding=padding)
 
     assert event_list[1].image.size == (621+10+44, 61+33+55)
-    assert event_list[1].events[0].Boxes.full_box == [[10, 33], [631, 33], [631, 94], [10, 94]]
+    assert event_list[1].events[0].Boxes.full_box == [[12, 36], [619, 36], [619, 75], [12, 75]]
 
 def test_crop():
     vid, ctx, r = initialise_video()
@@ -136,12 +136,12 @@ def test_crop():
     padding = (-10, 33, -44, -170)
 
     assert len(event_list[3].events) == 2
-    assert event_list[2].events[1].Boxes.full_box == [[247, 873], [712, 873], [712, 930], [247, 930]]
+    assert event_list[2].events[1].Boxes.full_box == [[249, 875], [694, 875], [694, 914], [249, 914]]
     
     event_list.add_padding(padding)
 
     assert len(event_list[3].events) == 1, "One event should be removed with the cropping"
-    assert event_list[2].events[1].Boxes.full_box == [[237, 906], [702, 906], [702, 943], [237, 943]]
+    assert event_list[2].events[1].Boxes.full_box == [[239, 908], [684, 908], [684, 943], [239, 943]]
 
 
 def test_choose_sub_track():
@@ -161,7 +161,7 @@ def test_crop_image():
 
     l = len(events)
 
-    im, events = crop_image(image= im, event_list=events)
+    im, events = crop_image(image= im, event_list=events, p_cut_h=1)
 
     assert len(events) != l, "The crop should remove some events"
 

@@ -2,6 +2,35 @@ from PIL import Image
 from .sub.box import Box
 import numpy as np
 import math
+import re
+
+
+def split_ass_drawing(text: str) -> tuple[str, str]:
+    """Separate the visible text of an ASS event from its vector drawing commands.
+
+    After a `{\\p1}` tag (or higher) and until `{\\p0}`, libass draws a shape: what follows is a
+    list of commands such as `m 0 0 l 100 0`, not text.
+
+    Args:
+        text (str): Raw text of an ASS event, with its override tags.
+
+    Returns:
+        tuple[str, str]: (visible text, drawing commands), both without override tags.
+    """
+    visible, drawing = "", ""
+    in_drawing = False
+    for part in re.split(r"(\{[^}]*\})", text):
+        if part.startswith("{") and part.endswith("}"):
+            # `\p` followed by a digit, so `\pos` and `\pbo` are not matched
+            scales = re.findall(r"\\p\s*(\d+)", part)
+            if scales:
+                in_drawing = int(scales[-1]) > 0
+        elif in_drawing:
+            drawing += part
+        else:
+            visible += part
+    return re.sub(r"\\[Nnh]", " ", visible).strip(), drawing.strip()
+
 
 def detect_text_line_xyxy(
         sub_image: Image.Image, 

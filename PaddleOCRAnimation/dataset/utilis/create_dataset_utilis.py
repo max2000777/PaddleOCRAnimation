@@ -13,6 +13,9 @@ from ...video.sub.DocumentPlus import DocumentPlus
 from PIL import Image
 from ...video.classes import dataset_image, eventWithPilList, eventWithPil
 from .events_to_dataset import small_images_to_dataset, big_images_to_dataset
+from ...video.utilis import split_ass_drawing
+from ass import line
+from typing import Iterable
 import sys
 from collections import Counter
 import threading
@@ -22,6 +25,22 @@ from copy import deepcopy
 import re
 
 logger = logging.getLogger(__name__)
+
+def is_split_karaoke(
+    events: Iterable[line.Dialogue],
+    max_length: int = 3,
+    min_fragments: int = 2
+) -> bool:
+    """Return True if the events shown together look like a karaoke cut into letters or syllables.
+
+    Args:
+        events (Iterable[line.Dialogue]): Events active at the same time.
+        max_length (int, optional): Longest visible text considered as a fragment. Defaults to 3.
+        min_fragments (int, optional): Number of different fragments needed. Defaults to 2.
+    """
+    # a set, because the same text is often duplicated to draw its shadow or its outline
+    texts = {split_ass_drawing(event.text)[0] for event in events}
+    return sum(0 < len(text) <= max_length for text in texts) >= min_fragments
 
 def find_dominant_style(
     doc: DocumentPlus, 
@@ -195,6 +214,8 @@ def merge_duplicate_events(event_list: eventWithPilList) -> eventWithPilList:
         Return True if both events have the same texts in the same order
         and the back event contains the front event.
         """
+        if not back_event.events or not front_event.events:
+            return False # drawings have no text to compare, and their order matters
         return (
             normalized_texts(back_event) == normalized_texts(front_event)
             and box1_contains_box2(
@@ -422,7 +443,7 @@ def timing_to_dataset(
 
     Returns:
         list[dataset_image]: A list of generated dataset images, including the
-        main composite image and optional variant images.
+        main composite image and optional variant images. Empty if the frame shows a split karaoke.
 
     Notes:
         - Each image may be visually or textually augmented with a certain probability.
@@ -431,6 +452,12 @@ def timing_to_dataset(
     """
     vid_name = Path(vid.path).stem
     n_event_in_frame, event_section = vid.docs[selected_sub_id].nb_event_dans_frame(timedelta(seconds=timing_sec), returnEvents=True)
+
+    # One box per letter would teach the det to split lines, and no box to ignore visible text:
+    # skip the whole frame. Real short lines ("Oui.") are almost always alone on screen.
+    if is_split_karaoke(event_section):
+        logger.debug(f'{vid_name}, {timing_sec} : split karaoke, frame skipped')
+        return []
 
     is_test = False if train_test_split is None else random.random() > train_test_split 
     if is_test:
@@ -475,6 +502,8 @@ def timing_to_dataset(
     for event in events_with_pil: 
         background = Image.alpha_composite(background, event.image)
         return_event_list+=event.events
+    # drawings are now in the background, only the events with text have boxes to follow
+    events_with_pil = eventWithPilList([event for event in events_with_pil if event.events])
     background, events_with_pil = disturb_image(background, events_with_pil) # disturb image after composite to try to disturb subs too
 
     # crop can remove all events in the frame

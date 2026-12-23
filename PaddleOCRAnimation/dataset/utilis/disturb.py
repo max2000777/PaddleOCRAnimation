@@ -13,8 +13,40 @@ import logging
 from os.path import exists, dirname, join
 import pandas as pd
 from string import digits
+from functools import lru_cache
 
 logger = logging.getLogger(__name__)
+
+# A font must be able to draw all of these to be picked by style_transform
+REQUIRED_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    "àâçéèêëîïôöùûüœæÀÂÇÉÈÊËÎÏÔÖÙÛÜŒÆ"
+    ".,;:!?…'’\"«»“”-–—()%€ "
+)
+
+
+@lru_cache(maxsize=1)
+def get_french_fonts() -> tuple[str, ...]:
+    """Return the installed font families that can draw every REQUIRED_CHARS character.
+
+    Without this filter, libass silently replaces the missing glyphs with a fallback font.
+    The result is cached: restart Python after installing new fonts.
+
+    Raises:
+        RuntimeError: If no installed font covers REQUIRED_CHARS.
+    """
+    required = {ord(c) for c in REQUIRED_CHARS}
+    names = set()
+    for path in fm.findSystemFonts(fontext='ttf'):
+        try:
+            font = fm.get_font(path)
+            if required <= font.get_charmap().keys():
+                names.add(font.family_name)
+        except Exception as e:
+            logger.debug(f"Unreadable font skipped {path}: {e}")
+    if not names:
+        raise RuntimeError("No installed font covers the French alphabet")
+    return tuple(sorted(names))
 
 def replace_random_space(s: str, replacement: str, chance_of_first: float = 0) -> str:
     if random.random() < chance_of_first:
@@ -600,7 +632,7 @@ def style_transform(style: line.Style) -> line.Style:
 
     Cette fonction modifie aléatoirement certains paramètres visuels d'un objet `line.Style`
     pour créer de la diversité graphique :
-        - Changement de police (en évitant les polices problématiques sous Windows)
+        - Changement de police (parmi celles qui ont tout l'alphabet français, voir get_french_fonts)
         - Perturbation des couleurs (primaire et contour) via une distribution normale
         - Légère variation de la taille de police
         - Inversion d'alignement (haut ↔ bas) pour certains cas
@@ -617,21 +649,9 @@ def style_transform(style: line.Style) -> line.Style:
             setattr(color, col, int(np.clip(np.random.normal(getattr(color, col), ecart_type), 0, 255)))
         return color
 
-    mauvaises_polices = {  # Les polices qui, sur windows, ne donne pas du texte
-        "Wingdings 2", "Webdings", "Wingdings", "MS Reference Specialty",
-        "MT Extra", "MS Outlook", "Bookshelf Symbol 7", "Segoe MDL2 Assets",
-        "Symbol", "Segoe Fluent Icons", "Wingdings 3"
-    }
     style = deepcopy(style)
     if random.random() < 0.60:
-        nom_polices = {
-            fm.FontProperties(fname=font).get_name(): font
-            for font in fm.findSystemFonts(fontpaths=None, fontext='ttf')
-        }
-        nouvelle_police = random.choice(
-            [nom for nom in nom_polices if nom not in mauvaises_polices]
-        )
-        style.fontname = nouvelle_police
+        style.fontname = random.choice(get_french_fonts())
 
     if random.random() < 0.25:
         style.primary_color = change_color(style.primary_color)

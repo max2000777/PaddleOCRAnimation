@@ -68,7 +68,7 @@ décrits de mémoire et n'ont pas été re-testés depuis.
 
 ### Environnement (Windows + WSL)
 
-Machine : RTX 4080 Super 16 Go, 32 Go de DDR5.
+Machine : RTX 4070 Ti Super 16 Go, 32 Go de DDR5.
 
 6. **La RAM augmente pendant l'entraînement sans jamais redescendre** (forte hausse pendant l'éval) et atteint
    rapidement 32 Go.
@@ -101,9 +101,42 @@ Machine : RTX 4080 Super 16 Go, 32 Go de DDR5.
     moment du crop. Elle peut donc donner un crop légèrement tourné, et l'écart grandit avec la longueur de la ligne,
     ce qui collerait avec « surtout sur les longues lignes ». Non vérifié : à tester en sauvegardant les crops réels
     des deux det sur le même exemple.
-- **Rec :** avec `max_text_length: 25`, les lignes de plus de 25 caractères sont écartées en silence de l'entraînement.
+- **Rec :** avec `max_text_length: 25`, les lignes de plus de 23 caractères sont écartées en silence de l'entraînement.
   Ce n'est probablement pas la cause des mots collés : le paramètre n'est pas utilisé à l'inférence, puisque la tête
   MultiHead ne renvoie que la sortie CTC, et le modèle de base lit bien les longues lignes. L'effet est surtout une
   perte de données.
 - **Problèmes 6 et 7 :** la RAM et la VRAM qui ne redescendent pas sont en partie normales, y compris sous Linux
   (allocateurs de Python et de Paddle). Le cache disque gardé par la VM est en revanche propre à WSL.
+
+## Constats du 23 décembre 2026 (passage à Ubuntu, préparation du premier dataset v6)
+
+### Pièges PaddleOCR (rec), vérifiés dans son code
+
+- `max_text_length: 25` accepte en réalité **23 caractères** : l'encodeur NRTR réserve 2 places.
+- `Global.max_text_length` **écrase** la valeur mise dans `MultiLabelEncode`. Pour séparer train et éval, il faut le
+  retirer de `Global`.
+- À l'éval, une ligne trop longue est remplacée par la suivante, sans avertissement : le score ne porte que sur les
+  lignes courtes.
+- Sans `eval_mode: True`, `RecResizeImg` écrase les lignes longues à 320 px, contrairement à l'inférence. Avec, il faut
+  un batch d'éval de 1.
+- **À faire :** `PP-OCRv6_small_rec.yml` n'a pas encore ces réglages. `french_PP-OCRv5_mobile_rec.yml` les a déjà.
+
+### Création du dataset
+
+- Réglages de départ, pas encore validés par un entraînement : `padding=0.1` (10 % de la hauteur de ligne) et
+  `p_timing=0.01`.
+  - Marge médiane du det v6 small officiel, en % de la hauteur (272 lignes, images réduites à 720 px de large) :
+    gauche 13, haut 13, droite 3, bas 1.
+- Séparer train et test **par séries entières**. `train_test_split` tire image par image et `traintestsplit` crop par
+  crop : un même épisode se retrouve des deux côtés.
+- Rec : deux appels à `to_rec_dataset`, `max_text_length=23` pour le train et 150 pour le test, avec des chemins
+  **absolus** (un chemin relatif plante). Le `.txt` est complété, pas remplacé.
+- S'il y a plusieurs pistes françaises, le choix est **aléatoire** : deux essais du même MKV peuvent différer.
+- L'OpenCV installé (4.10) ne lit pas l'AV1 (10 MKV sur 98). Le ffmpeg du système a un décodeur AV1.
+
+### Polices
+
+- libass remplace une police absente ou incomplète sans erreur, souvent par Noto Sans. Pour le voir : lignes
+  `fontselect` du log, avec `ass_log_level='INFO'`.
+- Les polices d'un MKV ne servent qu'à cet épisode. Les copier dans `~/.local/share/fonts` les rend disponibles au
+  tirage aléatoire.

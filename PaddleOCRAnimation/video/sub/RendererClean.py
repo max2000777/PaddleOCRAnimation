@@ -21,7 +21,6 @@ from typing import Iterator, Tuple, ClassVar
 
 from .box import Box
 import importlib.resources
-import importlib.resources._legacy
 
 
 system = system()
@@ -31,8 +30,9 @@ if system == "Windows":
         _libass = ctypes.cdll.LoadLibrary(str(lib_path))
     _libc = ctypes.cdll.msvcrt
 elif system == "Linux":
-    for lib in ["libgraphite2.so.3", "libfribidi.so.0", "libharfbuzz.so.0", "libm.so.6",
-                "libfontconfig.so.1", "libfreetype.so.6", "libc.so.6", "libz.so.1", "libbz2.so.1.0",
+    # Never bundle libc/libm: they must match the system loader (ld-linux).
+    for lib in ["libgraphite2.so.3", "libfribidi.so.0", "libharfbuzz.so.0",
+                "libfontconfig.so.1", "libfreetype.so.6", "libz.so.1", "libbz2.so.1.0",
                 "libpng16.so.16", "libbrotlidec.so.1", "libbrotlicommon.so.1"]:
         try:
             with importlib.resources.as_file(importlib.resources.files("PaddleOCRAnimation.libs.linux") / lib) as lib_path:

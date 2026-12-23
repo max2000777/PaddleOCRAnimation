@@ -20,7 +20,7 @@ import logging
 from .iso_codes import iso_639_dict
 from ..dataset.utilis.disturb import disturb_image, style_transform
 from .classes import eventWithPilList, eventWithPil, FrameToBoxEvent, FrameToBoxResult, SubTrackInfo
-from ..video.utilis import detect_text_line_xyxy, adjust_box_to_baseline
+from ..video.utilis import detect_text_line_xyxy, adjust_box_to_baseline, split_ass_drawing
 from .sub.box import Box
 from warnings import warn
 from copy import deepcopy
@@ -547,6 +547,8 @@ class Video:
             alpha mask instead of relying solely on libass geometry.
             - When multiple subtitle events overlap at the same timestamp, each is 
             processed independently.
+            - ASS vector drawings are returned with their image but an empty `events` list, so 
+            they can be rendered without being labelled as text.
         """
         def splitDialogue(dialogue: Dialogue) -> list[Dialogue]:
             """sépare un dialogue de plusieurs lignes en plusieurs dialogues d'une ligne
@@ -595,6 +597,12 @@ class Video:
 
         returnliste = []
         for i, event in enumerate(events_in_frame):
+            visible_text, drawing = split_ass_drawing(event.text)
+            if drawing and visible_text:
+                raise ValueError(
+                    f"'{basename(self.path)}', {timestamp} : an event mixes text and drawing, "
+                    "its text box cannot be computed"
+                )
             if nb_event_in_frame > 1:
                 # On créé un doc avec un seul élément pour savoir exactement
                 # quel évènement donne quelles boxes
@@ -606,12 +614,19 @@ class Video:
             t.populate(docCopie)
             resultats_libass = renderer.render_frame(t, timestamp)
 
+            if drawing and (SIZE == (0, 0) or len(resultats_libass) == 0):
+                continue  # small images only show text, and a shape can be invisible at this time
+
             if SIZE is not None and SIZE != (0,0):
                 biggest_h, biggest_w, smallest_dist_x, smallest_dist_y = 0, 0, 0, 0
             else: # No sizes so create small images
                 biggest_h, biggest_w, smallest_dist_x, smallest_dist_y = resultats_libass.get_distances_list()
             
             PIL = resultats_libass.to_pil(SIZE)
+            if drawing:
+                # A shape is visible but is not text: keep the image, without any label
+                returnliste.append(eventWithPil(image=PIL, events=[]))
+                continue
             event_tuple=(PIL,[])
 
             # TODO : faire un dictonnaire de classe
