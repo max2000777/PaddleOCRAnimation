@@ -1,6 +1,7 @@
 from PIL import Image
 from typing import TypedDict, Optional, Union
 from .sub.RendererClean import Box
+from .utilis import clean_label_text
 from ass import line
 import re
 from json import dumps
@@ -249,7 +250,7 @@ class eventWithPil:
         x_min, y_min, x_max, y_max = 99999, 99999, -99999, -99999
         for line in self.events:
             l_x_min, l_y_min, l_x_max, l_y_max = line.Boxes.get_bounding_box()
-            x_min, y_min, x_max, y_max = min(x_min, l_x_min), min(y_min, l_y_min), max(x_max, l_x_max), max(y_max, l_x_max)
+            x_min, y_min, x_max, y_max = min(x_min, l_x_min), min(y_min, l_y_min), max(x_max, l_x_max), max(y_max, l_y_max)
         
         return x_min, y_min, x_max, y_max
             
@@ -384,7 +385,7 @@ class dataset_image:
             if remove_overrides:
                 text = re.sub(r'\{.*?\}', '', text)
                 # text = re.sub(r'(?<!\.)\.{3}(?!\.)', '…', text, flags=re.MULTILINE)
-            line_doc = {"transcription": text, "points": event.Boxes.full_box}
+            line_doc = {"transcription": clean_label_text(text), "points": event.Boxes.full_box}
             if event.baseline_Boxes is not None:
                 line_doc['baseline_points'] = event.baseline_Boxes.full_box
             dict_list.append(line_doc)

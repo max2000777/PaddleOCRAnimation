@@ -54,9 +54,15 @@ Le paquet `PaddleOCRAnimation/` produit des données ; l'entraînement se fait d
    - CER et WER ;
    - une métrique dédiée aux « ... ».
 
+   `eval/rec_errors.py` classe les erreurs du rec seul (points, espaces, majuscules). `inspection.py` charge des
+   modèles exportés, dessine les boîtes et capture les crops envoyés par le det au rec.
+
    `vobsub.py` OCRise un `.idx`/`.sub` via `vobsub2png` (binaire embarqué).
 6. **Configs d'entraînement** (`fine_tunning_paddleOCR/`) : les configs v6 sont la référence, les v5 sont historiques.
    `ppocr_ext/` contient du code **à copier dans le clone PaddleOCR**.
+7. **Notebooks** (`notebooks/`) : `01_create_dataset.ipynb` (dataset complet, avec contrôles) et
+   `02_evaluate_models.ipynb` (comparaison de modèles). Ils ne font qu'appeler le paquet : toute fonction va dans
+   `PaddleOCRAnimation/`, et ils se committent sans leurs sorties.
 
 ## Décisions volontaires (ne pas « corriger » sans en discuter)
 
@@ -100,7 +106,7 @@ python -m pytest tests/sub_test.py::test_sort_event
 - `requirements.txt` et `pyproject.toml` sont incomplets : `dataset/detDataset.py` importe `paddlex` dès l'import, et
   `use_paddle/` a besoin de `paddleocr`, `shapely`, `pyclipper` et `jiwer`.
 
-**Créer un dataset**, en Python :
+**Créer un dataset** avec `notebooks/01_create_dataset.ipynb`, ou en Python :
 ```python
 create_ocr_dataset(main_mkv_path=..., dataset_path=..., padding=0.1, p_timing=0.01)
 ```

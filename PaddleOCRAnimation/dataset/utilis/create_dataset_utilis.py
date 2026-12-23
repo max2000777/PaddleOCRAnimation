@@ -504,25 +504,21 @@ def timing_to_dataset(
         return_event_list+=event.events
     # drawings are now in the background, only the events with text have boxes to follow
     events_with_pil = eventWithPilList([event for event in events_with_pil if event.events])
+
+    # before disturb_image, which modifies the events
+    n_words= [len(re.findall(r"\b\w+\b", s)) for s in text_list] if text_list else []
+    return_dataset_image_list = small_images_to_dataset(
+        events_with_pil=events_with_pil, image_save_path=str(image_save_path),
+        vid_name=vid_name, sub_id=selected_sub_id, timestamp=timing_sec,
+        is_test=is_test,
+        p= 0.6 if (len(n_words) ==1 and 1 in n_words) else 0.3 # the model has a hard time detecting lonely word
+    )
+
     background, events_with_pil = disturb_image(background, events_with_pil) # disturb image after composite to try to disturb subs too
 
     # crop can remove all events in the frame
     image_name = os.path.join(image_save_path if len(events_with_pil)>0 else no_text_image_save_path,f'{vid_name}_s{selected_sub_id}_t{timing_sec}.png')
     background.save(image_name)
-
-    return_dataset_image_list = []
-
-    n_words= [len(re.findall(r"\b\w+\b", s)) for s in text_list] if text_list else []
-    return_dataset_image_list += small_images_to_dataset(
-        timestamp=timing_sec, video=vid, r=r,
-        dataset_path=str(dataset_path), image_save_path=str(image_save_path),
-        ctx=ctx, multiline=multiline, sub_id=selected_sub_id,
-        padding= padding, 
-        is_test=is_test,
-        p= 0.6 if (len(n_words) ==1 and 1 in n_words) else 0.3 # the model has a hard time detecting lonely word
-    )    
-
-    
 
     return_dataset_image_list += big_images_to_dataset(
         events_with_pil=events_with_pil, dataset_path=str(dataset_path), image_save_path= str(image_save_path),

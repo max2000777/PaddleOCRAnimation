@@ -1,6 +1,7 @@
 from os.path import exists, dirname, abspath, join, relpath, basename
 from shutil import which, copy
 import subprocess
+from io import BytesIO
 from json import loads
 from PIL import Image, ImageDraw, ImageFont
 from datetime import timedelta
@@ -254,6 +255,7 @@ class Video:
     Cette méthode utilise OpenCV pour accéder à la vidéo et extraire la frame
     correspondant au timestamp spécifié (en secondes ou en objet timedelta).
     L'image extraite est convertie en format RGBA compatible PIL.
+    Si OpenCV ne sait pas décoder la vidéo (AV1 par exemple), ffmpeg prend le relais.
 
     Args:
         timestamp (int | timedelta):
@@ -287,7 +289,7 @@ class Video:
         cap.release()
 
         if not ret:
-            raise ValueError(f"Impossible de lire la frame {timestamp}")
+            return self._extract_frame_with_ffmpeg(timestamp)
 
         frame_rgb = cv2.cvtColor(timestampo, cv2.COLOR_BGR2RGB)
         pil_image = Image.fromarray(frame_rgb, mode='RGB').convert("RGBA")
@@ -295,6 +297,27 @@ class Video:
         del cap, ret, timestampo
 
         return pil_image
+
+    def _extract_frame_with_ffmpeg(self, timestamp: float) -> Image.Image:
+        """Extract a frame with ffmpeg, slower than OpenCV but able to decode more codecs.
+
+        Args:
+            timestamp (float): Time in seconds.
+
+        Raises:
+            ValueError: If ffmpeg cannot read the frame either.
+        """
+        # 2 threads: the dataset generation already extracts many frames in parallel
+        commande = [
+            "ffmpeg", "-v", "error", "-threads", "2", "-ss", str(timestamp), "-i", abspath(self.path),
+            "-map", "0:v:0", "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "-"
+        ]
+        resultat = subprocess.run(commande, capture_output=True, stdin=subprocess.DEVNULL)
+        if resultat.returncode != 0 or not resultat.stdout:
+            raise ValueError(
+                f"Impossible de lire la frame {timestamp} : {resultat.stderr.decode('utf-8', 'replace').strip()}"
+            )
+        return Image.open(BytesIO(resultat.stdout)).convert("RGBA")
 
     def dumpAtachement(self, dossier: str):
         """

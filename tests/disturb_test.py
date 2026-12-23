@@ -1,8 +1,13 @@
+from types import SimpleNamespace
+
 import matplotlib.font_manager as fm
 import pytest
 from ass import line
+from PIL import Image
 
 from PaddleOCRAnimation.dataset.utilis import disturb
+from PaddleOCRAnimation.video.classes import FrameToBoxEvent, eventWithPil
+from PaddleOCRAnimation.video.sub.box import Box
 
 
 @pytest.fixture(autouse=True)
@@ -52,3 +57,19 @@ def test_style_transform_picks_a_french_font(monkeypatch):
     style = line.Style(fontname="Original")
     assert disturb.style_transform(style).fontname == "Good"
     assert style.fontname == "Original"
+
+
+def test_baseline_box_follows_small_image_transforms(monkeypatch):
+    points = [[0, 0], [80, 0], [80, 40], [0, 40]]
+    image = Image.new("RGBA", (100, 50))
+    monkeypatch.setattr(disturb.random, "random", lambda: 0.0)
+    monkeypatch.setattr(disturb.random, "gauss", lambda mu, sigma: 0.5)
+    event = FrameToBoxEvent(
+        Event=SimpleNamespace(text="Oui"),
+        Boxes=Box(*[p.copy() for p in points]), baseline_Boxes=Box(*[p.copy() for p in points]),
+    )
+    out = disturb.disturb_eventWithPil(
+        eventWithPil(image=image, events=[event]), p_pixelize=0, p_change_rez=1, p_double_border=1
+    ).events[0]
+    assert out.Boxes.full_box != points
+    assert out.baseline_Boxes.full_box == out.Boxes.full_box

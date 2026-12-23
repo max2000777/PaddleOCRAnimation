@@ -131,8 +131,25 @@ Machine : RTX 4070 Ti Super 16 Go, 32 Go de DDR5.
   crop : un même épisode se retrouve des deux côtés.
 - Rec : deux appels à `to_rec_dataset`, `max_text_length=23` pour le train et 150 pour le test, avec des chemins
   **absolus** (un chemin relatif plante). Le `.txt` est complété, pas remplacé.
+- **Scores rec v5 probablement trop optimistes :** l'ancien notebook fusionnait `recTrain` et `recTest`, puis
+  `save_dataset(train_prop=0.93)` remélangeait tout. Des lignes de test se retrouvaient dans le train.
+- **Corrigé :** sur les petites images façon VobSub, `baseline_points` ne suivait ni la double bordure (20 px) ni le
+  redimensionnement, d'où des crops rec décalés. Mesuré sur un essai Monogatari : 21 lignes sur 291. Les datasets
+  générés avant sont touchés.
+- **Corrigé :** `to_rec_dataset` enregistrait les crops rec avec le rouge et le bleu inversés (image BGR sauvegardée par
+  PIL). PaddleOCR convertit lui-même en BGR à la lecture : les fichiers doivent garder leurs vraies couleurs. Les crops
+  générés avant sont à refaire.
 - S'il y a plusieurs pistes françaises, le choix est **aléatoire** : deux essais du même MKV peuvent différer.
-- L'OpenCV installé (4.10) ne lit pas l'AV1 (10 MKV sur 98). Le ffmpeg du système a un décodeur AV1.
+- L'OpenCV installé (4.10) ne lit pas l'AV1 (10 MKV sur 98) : `extract_frame_as_pil` passe alors par ffmpeg. School Days
+  reste ignoré, ses pistes françaises étant des images. Les couleurs diffèrent un peu entre les deux : OpenCV utilise la
+  matrice BT.601 même pour une vidéo BT.709.
+- Étiquettes nettoyées à l'écriture (`clean_label_text`) : `\h` et les espaces spéciaux deviennent un espace normal, et
+  les bords sont coupés. L'espace insécable n'est pas dans le dictionnaire v6 : PaddleOCR l'ignorait en silence.
+- Petites images façon VobSub : elles viennent maintenant du rendu dont les couches sont fusionnées, recadré autour des
+  boîtes. Avant, une ombre ou un flou pouvait être enregistré seul avec l'étiquette du texte. Les textes illisibles une
+  fois la transparence retirée (contraste < 40 sur 255) sont écartés.
+- **Corrigé :** `eventWithPil.get_bounding_box` calculait le bas de la boîte avec la coordonnée x, ce qui faussait la
+  fusion des couches.
 
 ### Polices
 
@@ -140,3 +157,15 @@ Machine : RTX 4070 Ti Super 16 Go, 32 Go de DDR5.
   `fontselect` du log, avec `ass_log_level='INFO'`.
 - Les polices d'un MKV ne servent qu'à cet épisode. Les copier dans `~/.local/share/fonts` les rend disponibles au
   tirage aléatoire.
+
+## Premiers tests de PP-OCRv6 non fine-tuné (23 décembre 2026)
+
+Testé sur les images de test du dépôt (`examples/data/`), **pas sur un vrai dataset généré** : un seul anime (Banner of
+the Stars, hardsub) et quelques VobSub. À confirmer sur d'autres animes.
+
+- **Globalement presque parfait**, en dehors des points ci-dessous.
+- **Mieux qu'en v5 :** une ligne est beaucoup moins souvent coupée en plusieurs boîtes.
+- **Toujours présent :** des boîtes sont détectées sur des éléments de l'animation qui ne sont même pas du texte.
+- **Rare :** de la ponctuation sort de la boîte, surtout quand le fond la sépare par hasard totalement de la phrase.
+- **Moins bien qu'en v5 :** tout le japonais est détecté et lu. En v5, il était éliminé par son score bas.
+- **Vu une fois :** « Et? » lu à la place de « Et ? », alors que l'espace est clairement visible à l'image.

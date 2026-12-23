@@ -1,5 +1,8 @@
 from pathlib import Path
 from shutil import rmtree
+
+import cv2
+import numpy as np
 from PIL import Image
 
 vid_path = Path(__file__).parent.parent /'examples'/'data'/'testVidExtrait.mkv'
@@ -175,3 +178,19 @@ def test_add_black_band():
 
     im, events = add_black_band(img= im, event_list=events, p=1)
     assert w != im.size[0], "The add should increse the size"
+
+def test_extract_frame_falls_back_to_ffmpeg(monkeypatch):
+    vid = Video.make_video(vid_path)
+    expected = vid.extract_frame_as_pil(26).convert("RGB")
+
+    class UnreadableVideo(cv2.VideoCapture):
+        def read(self):
+            return False, None
+
+    monkeypatch.setattr(cv2, "VideoCapture", UnreadableVideo)
+    image = vid.extract_frame_as_pil(26)
+    assert image.mode == "RGBA"
+    assert image.size == expected.size
+    # same frame; the colors differ a little, OpenCV ignores the BT.709 tag of the video
+    gray, expected_gray = (np.asarray(im.convert("L"), dtype=float).ravel() for im in (image, expected))
+    assert np.corrcoef(gray, expected_gray)[0, 1] > 0.99

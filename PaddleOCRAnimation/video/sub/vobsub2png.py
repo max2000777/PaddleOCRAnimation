@@ -214,7 +214,7 @@ def vobsubpng_to_eventWithPilList(
         path_to_vobsubpng_folder: str | Path,
         path_to_sub: str | Path, 
         multiline: bool = True,
-        padding: tuple[int,int,int,int] = (7,2,3,1),
+        padding: tuple[int,int,int,int] | tuple[float,float,float,float] | float = (7,2,3,1),
         p_CreateDoubleBorder: float = 0.4,
         p_crop_png: float = 0.6,
 )->eventWithPilList:
@@ -238,8 +238,8 @@ def vobsubpng_to_eventWithPilList(
         multiline: If True, treat each PNG as a single subtitle block (one event matched
             to one detected box set). If False, split the matched event into multiple
             line events and align them with detected boxes.
-        padding: (left, top, right, bottom) padding in pixels applied to each detected
-            bounding box (clamped to image bounds).
+        padding: Padding applied to each detected bounding box (clamped to image bounds):
+            (left, top, right, bottom) in pixels, or ratios as in `padded_box_from_xyxy`.
 
     Returns:
         eventWithPilList: A list-like container of `eventWithPil` objects. Each element
@@ -261,11 +261,13 @@ def vobsubpng_to_eventWithPilList(
         - PNGs whose paths are missing from the index or missing on disk are skipped (warning).
     """
     def dynamic_padding(
-            event_text: str, padding:tuple[int, int, int, int],
+            event_text: str, padding: tuple[int, int, int, int] | tuple[float, float, float, float] | float,
             three_dots_padding: int = 0, point_padding: int = 0
         ):
         if three_dots_padding==0 and point_padding ==0:
             return padding
+        if isinstance(padding, float) or any(isinstance(p, float) for p in padding):
+            return padding # ratios, the extra pixels cannot be added to them
         l, t, r, b = padding
         if event_text.endswith('...') or event_text.endswith('…'):
             r += three_dots_padding
@@ -374,6 +376,8 @@ def vobsubpng_to_eventWithPilList(
             sub_image = simulate_CreateDoubleBorder(sub_image, borderSize=border_size)
             for sub in event_list:
                 sub.Boxes.add_padding((border_size*2, border_size*2, border_size*2, border_size*2))
+                if sub.baseline_Boxes is not None and sub.baseline_Boxes is not sub.Boxes:
+                    sub.baseline_Boxes.add_padding((border_size*2, border_size*2, border_size*2, border_size*2))
         event_with_pil_list.append(eventWithPil(image=sub_image, events=event_list))
             
     return eventWithPilList(event_with_pil_list)

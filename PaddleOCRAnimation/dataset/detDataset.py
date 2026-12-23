@@ -523,7 +523,7 @@ class detDataset(paddleDataset):
                     ]
                 try:
                     crop = crop_maker(img, points)
-                    crop = PILImage.fromarray(crop[0])
+                    crop = PILImage.fromarray(np.ascontiguousarray(crop[0][..., ::-1])) # BGR -> RGB
                 except ValueError as e:
                     print(f'error for {basename(image["image_path"])}: {e}')
                     continue

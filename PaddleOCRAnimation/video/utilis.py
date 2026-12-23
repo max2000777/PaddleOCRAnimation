@@ -32,6 +32,18 @@ def split_ass_drawing(text: str) -> tuple[str, str]:
     return re.sub(r"\\[Nnh]", " ", visible).strip(), drawing.strip()
 
 
+def clean_label_text(text: str) -> str:
+    """Clean the visible text of an ASS event to use it as an OCR label.
+
+    `\\h` and the special spaces (no-break, thin...) look like a normal space on the image, and
+    PaddleOCR silently drops those missing from its dictionary: they are replaced by one.
+
+    Args:
+        text (str): Text of an ASS event, override tags already removed.
+    """
+    return re.sub(r"[^\S\n]+", " ", text.replace(r"\h", " ")).strip()
+
+
 def detect_text_line_xyxy(
         sub_image: Image.Image, 
         multiline: bool = True, 
