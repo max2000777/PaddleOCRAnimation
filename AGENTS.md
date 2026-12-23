@@ -1,0 +1,118 @@
+# AGENTS.md
+
+## But du projet
+
+Générer des datasets synthétiques pour **fine-tuner PaddleOCR (détection + reconnaissance) sur des sous-titres
+français d'anime**, afin d'OCRiser :
+- les **hardsubs** de vidéos, via [VideOCR](https://github.com/timminator/VideOCR) ;
+- les **sous-titres DVD/VobSub** (images transparentes), via [Subtitle Edit](https://github.com/SubtitleEdit/subtitleedit).
+
+Le livrable final n'est pas ce code mais des **modèles exportés que l'on dépose à la place des modèles officiels** dans
+ces deux logiciels. Toute décision doit donc être jugée par rapport à ce que ces logiciels font à l'inférence.
+
+## Contraintes imposées par les logiciels cibles
+
+- Les deux logiciels lancent le PaddleOCR-Standalone de timminator (PaddleOCR 3.7, Paddle 3.2.2 CPU / 3.3.1 GPU) en
+  sous-processus. Pour le français, ils chargent **`PP-OCRv6_small_det` / `PP-OCRv6_small_rec`** (`medium` en mode
+  serveur).
+- Aucun paramètre de détection n'est réglable : le pipeline OCR impose **`thresh 0.3`, `box_thresh 0.6`,
+  `unclip_ratio 1.5`, `limit_side_len 64` / `limit_type min`** (`paddlex/configs/pipelines/OCR.yaml`). Ne pas proposer
+  de « monter l'unclip » : tout doit être compensé à l'entraînement.
+- Un modèle perso se dépose en remplaçant le dossier du modèle officiel (`inference.json`, `inference.pdiparams`,
+  `inference.yml`). `Global.model_name` dans `inference.yml` doit être exactement le nom du dossier, sinon PaddleX
+  refuse le modèle.
+- VideOCR réduit les crops vidéo à 720 px de large max. Subtitle Edit entoure chaque image VobSub d'un cadre noir de
+  10 px puis d'un cadre transparent de 10 px (reproduit par `simulate_CreateDoubleBorder` dans `disturb.py`).
+
+## Architecture
+
+Le paquet `PaddleOCRAnimation/` produit des données ; l'entraînement se fait dans un clone séparé de PaddleOCR.
+
+1. **Rendu** (`video/`) : `Video` extrait frames, pistes et polices des MKV (ffmpeg/ffprobe). `sub/RendererClean.py`
+   est un binding ctypes de **libass, embarquée** dans `libs/linux` et `libs/Windows`. `DocumentPlus` étend la lib
+   `ass`.
+2. **Boîtes GT** (`video/Video.py: get_subtitle_boxes`, `video/utilis.py`) : une boîte par ligne. Elle est déduite du
+   canal alpha du rendu libass (`detect_text_line_xyxy`), puis paddée (`padded_box_from_xyxy`). Une variante
+   « baseline » (bord bas incliné) sert uniquement au dataset rec.
+3. **Génération** (`dataset/create_dataset.py: create_ocr_dataset` → `utilis/create_dataset_utilis.py`) : pour chaque
+   instant tiré au hasard, l'outil produit :
+   - la frame avec sous-titres ;
+   - une frame sans texte (exemple négatif) ;
+   - des petites images transparentes façon VobSub (`events_to_dataset.py`).
+
+   L'augmentation est dans `utilis/disturb.py` : style, texte (ponctuation, mots seuls…) et image (crop, flou, JPEG…).
+   Toute transformation géométrique d'image doit mettre à jour les `Box` associées.
+4. **Formats PaddleOCR** (`dataset/detDataset.py`, `recDataset.py`) :
+   - det : `chemin\t[{"transcription": ..., "points": [[x,y]×4]}]` ; la transcription `###` marque une zone à
+     ignorer ;
+   - rec : `chemin\ttexte`. `detDataset.to_rec_dataset` découpe les crops rec à partir des boîtes GT.
+5. **Éval / usage** (`use_paddle/`) : `eval/utilis.py` compare le pipeline `PaddleOCR` (det + rec) au GT :
+   - appariement IoU ;
+   - CER et WER ;
+   - une métrique dédiée aux « ... ».
+
+   `vobsub.py` OCRise un `.idx`/`.sub` via `vobsub2png` (binaire embarqué).
+6. **Configs d'entraînement** (`fine_tunning_paddleOCR/`) : les configs v6 sont la référence, les v5 sont historiques.
+   `ppocr_ext/` contient du code **à copier dans le clone PaddleOCR**.
+
+## Décisions volontaires (ne pas « corriger » sans en discuter)
+
+- **Kernels DB calibrés** : `MakeShrinkMapUnclip` / `MakeBorderMapUnclip` (`ppocr_ext/make_unclip_calibrated_map.py`)
+  remplacent `MakeShrinkMap` / `MakeBorderMap`. Le kernel est calculé pour que l'unclip 1.5 de l'inférence restitue
+  exactement la boîte GT. Avec un `shrink_ratio` fixe de 0.4, une ligne longue revient environ 25 % de sa hauteur trop
+  courte à chaque bout. Conséquence : **la boîte GT est la boîte que le modèle sortira**, donc la convention de padding
+  des boîtes compte directement.
+  - Installation : copier le fichier dans `<PaddleOCR>/ppocr/data/imaug/`, puis ajouter
+    `from .make_unclip_calibrated_map import MakeShrinkMapUnclip, MakeBorderMapUnclip` dans son `__init__.py`.
+  - `unclip_ratio` est défini une seule fois (ancre YAML dans `PostProcess`).
+- **`PostProcess` et `Eval/DetResizeForTest` du det = valeurs du pipeline** (0.3 / 0.6 / 1.5, 64 / min) et non celles
+  de la config officielle v6 (0.2 / 0.45 / 1.4), pour que le hmean de l'éval reflète l'usage réel.
+- **Rec : `max_text_length: 25` gardé** pour le premier fine-tune v6.
+  - Le paramètre ne sert pas à l'inférence : la tête MultiHead ne renvoie que la sortie CTC en éval.
+  - Il est couplé à la largeur d'entraînement de 320 px.
+  - Les lignes de plus de 25 caractères sont ignorées en silence à l'entraînement.
+  - Le monter implique de doubler la largeur (`RecConAug.image_shape`, `scales`), mais **jamais** le `RecResizeImg`
+    de l'`Eval`, dont la valeur est exportée et fixe la largeur minimale à l'inférence.
+- **Rec : dictionnaire `ppocr/utils/dict/ppocrv6_dict.txt`** (celui du modèle v6) et `use_space_char: true`. Un autre
+  dictionnaire change la taille de la dernière couche, qui est alors initialisée au hasard sans erreur. Vérifier
+  l'absence de `not in model` ou `shape mismatch` dans le log.
+- **Méthode** : partir des configs officielles, ne changer qu'un paramètre à la fois et le mesurer.
+  - Candidat suivant si les mots sont collés : `RecConAug` (`prob: 0`). Il concatène deux crops sans insérer d'espace
+    dans le label.
+  - Candidat suivant côté det : l'augmentation officielle (rotation ±45°, `Resize` 0.1–2), qui est hors domaine pour
+    des sous-titres.
+
+## Commandes
+
+```bash
+pip install -e .                 # paquet en mode éditable (ffmpeg et ffprobe doivent être dans le PATH)
+pip install pytest
+python -m pytest tests           # les fichiers de test sont nommés *_test.py
+python -m pytest tests/sub_test.py::test_sort_event
+```
+
+- Les tests utilisent `examples/data/` (MKV, `.ass`, `.idx`) et écrivent dans `tests/tmp/`.
+- `requirements.txt` et `pyproject.toml` sont incomplets : `dataset/detDataset.py` importe `paddlex` dès l'import, et
+  `use_paddle/` a besoin de `paddleocr`, `shapely`, `pyclipper` et `jiwer`.
+
+**Créer un dataset**, en Python :
+```python
+create_ocr_dataset(main_mkv_path=..., train_test_split=0.9)
+```
+Le dossier `dataset/` (ignoré par git) est créé dans le répertoire courant, avec `det_images/`, `extracted_subs/` et
+`attachements/`.
+
+**Entraîner** depuis la racine du clone PaddleOCR (v3.7 minimum, nécessaire pour PP-OCRv6) :
+```bash
+PYTHONPATH="$PWD" python tools/train.py -c ../PaddleOCRAnime/fine_tunning_paddleOCR/PP-OCRv6_small_det.yml -o Global.pretrained_model=<PP-OCRv6_small_det_pretrained.pdparams>
+```
+- Les chemins relatifs des configs supposent que ce dépôt est cloné sous le nom `PaddleOCRAnime`, à côté du clone
+  PaddleOCR.
+- `fine_tunning_paddleOCR/commandeTrainingDetection.sh` contient les commandes historiques (v5, éval, VideOCR).
+- Exporter avec Paddle 3.2.x de préférence, pour rester compatible avec le Standalone.
+
+## Environnement
+
+- L'entraînement tourne sur un PC fixe sous Windows avec WSL, et les MKV sont souvent sous `/mnt/c` ou `/mnt/d`.
+  Plusieurs chemins absolus sont codés en dur (`/home/maxim/...`, `D:\...`) : ce sont ceux de cette machine.
+- Le code et les commentaires mélangent français et anglais. Les docstrings récentes sont en anglais (style Google).
