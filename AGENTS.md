@@ -124,10 +124,11 @@ le dossier `dataset/` (ignoré par git) est créé dans le répertoire courant, 
 
 **Entraîner** depuis la racine du clone PaddleOCR (v3.7 minimum, nécessaire pour PP-OCRv6) :
 ```bash
-PYTHONPATH="$PWD" python tools/train.py -c ../PaddleOCRAnime/fine_tunning_paddleOCR/PP-OCRv6_small_det.yml -o Global.pretrained_model=<PP-OCRv6_small_det_pretrained.pdparams>
+PYTHONPATH="$PWD" ../PaddleOCRAnimation/.venv/bin/python tools/train.py -c ../PaddleOCRAnimation/fine_tunning_paddleOCR/PP-OCRv6_small_det.yml -o wandb.name=<nom du run>
 ```
-- Les chemins relatifs des configs supposent que ce dépôt est cloné sous le nom `PaddleOCRAnime`, à côté du clone
-  PaddleOCR.
+- `wandb.name` : même nom que le dossier de `Global.save_model_dir`, à changer dans la config **avant chaque run**, sinon
+  les poids du précédent sont écrasés.
+- Un seul `-o`, avec toutes les options à la suite (`-o a=1 b=2`) : un second `-o` efface le premier.
 - `fine_tunning_paddleOCR/commandeTrainingDetection.sh` contient les commandes historiques (v5, éval, VideOCR).
 - Exporter avec Paddle 3.2.x de préférence, pour rester compatible avec le Standalone.
 
@@ -136,6 +137,6 @@ PYTHONPATH="$PWD" python tools/train.py -c ../PaddleOCRAnime/fine_tunning_paddle
 - PC fixe sous Ubuntu (RTX 4070 Ti Super 16 Go). Les MKV sont dans `/mnt/disque_video/Téléchargement/Dataser`.
 - Les chemins absolus codés en dur (`/home/maxim/...`, `C:\...`, `D:\...`) datent de l'ancienne installation Windows +
   WSL et ne sont plus valables.
-- Ce dépôt est maintenant cloné sous le nom `PaddleOCRAnimation`, alors que les configs v5 et les commandes utilisent
-  `../PaddleOCRAnime` : adapter les chemins avant de lancer un entraînement.
+- Ce dépôt est maintenant cloné sous le nom `PaddleOCRAnimation`, à côté du clone PaddleOCR. Les configs v5 et les
+  commandes historiques utilisent encore `../PaddleOCRAnime` : adapter les chemins avant de s'en servir.
 - Le code et les commentaires mélangent français et anglais. Les docstrings récentes sont en anglais (style Google).

@@ -9,11 +9,11 @@ Global:
   log_smooth_window: 20
   print_batch_step: 10
   # Un dossier par essai : un nouvel entraînement écrase les poids déjà présents
-  save_model_dir: /home/nikto/Data/PaddleOCRAnimation/training/PP-OCRv6_small_det/02_recadrage_serre
+  save_model_dir: /home/nikto/Data/PaddleOCRAnimation/training/PP-OCRv6_small_det/03_mosaiques
   save_epoch_step: 1
   eval_batch_step:
   - 0
-  - 1330 # 3 évals par epoch (3990 itérations), dont une juste avant chaque sauvegarde
+  - 1455 # 3 évals par epoch (4365 itérations), dont une juste avant chaque sauvegarde
   cal_metric_during_train: false
   checkpoints: null
   pretrained_model: /home/nikto/Data/PaddleOCRAnimation/weights/Official/Det/PP-OCRv6_small_det_pretrained.pdparams
@@ -96,7 +96,9 @@ Train:
       # Et non detImages_noText.txt : PaddleOCR ignore les images sans aucune boîte
       # (voir detDataset.save_no_text_for_paddle)
       - /home/nikto/Data/PaddleOCRAnimation/Image_dataset/paddle_det_labels/train_noText.txt
-    ratio_list: [1.0, 1.0] # part de chaque fichier utilisée à chaque epoch
+      # Grilles façon VideOCR (voir detDataset.to_mosaic_dataset)
+      - /home/nikto/Data/PaddleOCRAnimation/Image_dataset/train/det_images/mosaics.txt
+    ratio_list: [1.0, 1.0, 1.0] # part de chaque fichier utilisée à chaque epoch
     transforms:
     - DecodeImage:
         img_mode: BGR

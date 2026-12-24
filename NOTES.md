@@ -156,7 +156,48 @@ réglages du pipeline, images à 720 px de large max sauf mention contraire :
   | images sans texte avec au moins une boîte | 3,3 % | 5,0 % |
   | idem, taille d'origine | 12,3 % | 18,6 % |
 
-  À confirmer sur un run complet (`02_recadrage_serre`). S'il y a trop de fausses boîtes, baisser `prob` (0.5).
+  Confirmé sur un run complet (`02_recadrage_serre`, ci-dessous).
+
+### Deuxième fine-tune du det v6 (`02_recadrage_serre`, 24 décembre 2026)
+
+Même config que `01_leger`, plus `TightCropCollator`.
+
+- **Le recadrage serré est validé.** Sur 3 967 vrais VobSub recadrés comme dans Subtitle Edit, images sans aucune boîte :
+  0 % (officiel : 0,15 % ; `01_leger` epoch 2 : 5,9 %). Pas plus de fausses boîtes : 2,8 % des images sans texte à
+  720 px. `prob` reste à 0.5.
+- **Le meilleur hmean n'est pas le meilleur modèle.** L'éval se fait en taille d'origine, loin de l'usage réel.
+  `best_accuracy` (0,951) lit un peu moins bien que l'epoch 3 (0,916) : 2,7 % d'erreurs contre 2,4 % (CER) sur le bas de
+  l'image à 720 px, avec le rec officiel. Partir plutôt de la dernière epoch.
+
+### Mosaïques de VideOCR (24 décembre 2026)
+
+- **Ce que fait VideOCR :** il réduit la zone de sous-titres à 720 px de large, colle une vingtaine d'images dans une
+  grille (1500 px max), et cherche le texte sur cette grille. Une image sans boîte est jetée. Le texte est ensuite relu
+  image par image.
+- **Piège :** pour cette passe, il ne donne aucun réglage de taille et PaddleX réduit la grille à **960 px** (sauf si
+  `resize_long` est présent dans `inference.yml`, `limit_side_len` étant ignoré). Le `limit_side_len 64` du pipeline ne
+  vaut que pour la relecture.
+- **Conséquence :** le fine-tune rate des sous-titres que l'officiel trouve. Ni la petite taille seule, ni la grille seule
+  ne posent problème sur l'extrait testé, seulement les deux ensemble. Au moins 4 petites lignes dans une image
+  n'arrivaient que dans 0,1 % des exemples d'entraînement.
+- **Solution :** `detDataset.to_mosaic_dataset` (notebook 01), 3 000 mosaïques pour le train et 300 pour le test. Deux
+  essais de 250 itérations depuis l'epoch 3, identiques à part 15 % de mosaïques (faites avec un prototype de la fonction) :
+
+  | | officiel | epoch 3 | sans | avec |
+  |---|---|---|---|---|
+  | sous-titres ratés, vrai VideOCR (3 extraits, 113) | 0 | 13 | 8 | 0 |
+  | rappel sur les mosaïques de test, à 960 px | 95,2 % | 80,5 % | 84,2 % | 96,2 % |
+  | images sans texte avec au moins une boîte, 720 px | 30,0 % | 2,8 % | 3,0 % | 6,0 % |
+
+  À confirmer sur un run complet (`03_mosaiques`). S'il y a trop de fausses boîtes, baisser la part de `mosaics.txt` dans
+  `ratio_list`.
+- **Autre solution, non retenue :** `resize_long: 1500` et `limit_type: max` dans l'`inference.yml` exporté donne aussi 0
+  raté, mais il faut y penser à chaque export.
+- **À évaluer à part**, à 960 px, en regardant surtout le rappel. Le bloc `Eval` n'a qu'un réglage de taille, et il est
+  exporté dans `inference.yml` : ne pas le changer. Passer plutôt à `tools/eval.py`, avec `-o`,
+  `Eval.dataset.label_file_list=[<.../test/det_images/mosaics.txt>]` et la liste `Eval.dataset.transforms` **entière**,
+  avec `DetResizeForTest: {limit_side_len: 960, limit_type: max}` (un seul élément d'une liste ne peut pas être modifié).
+- `mosaics.txt` ne doit pas s'appeler `detImages_*.txt` : les notebooks en tireraient des crops rec en double.
 
 ### Création du dataset
 

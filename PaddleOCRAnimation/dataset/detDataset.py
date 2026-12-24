@@ -16,6 +16,7 @@ from paddlex.inference.pipelines.components.common import CropByPolys
 from paddlex.inference.common.reader.image_reader import ReadImage
 import numpy as np
 from typing import Iterable, Mapping, Optional
+from .utilis.mosaic import save_mosaics
 
 def calculate_padding(
                     p: float = 0.35, 
@@ -590,6 +591,57 @@ class detDataset(paddleDataset):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.save_dataframe(str(path), no_text)
         return len(no_text)
+
+    def to_mosaic_dataset(
+            self,
+            count: int,
+            name: str = 'mosaics',
+            cell_width: tuple[int, int] = (440, 960),
+            zone_share: tuple[float, float] = (0.22, 0.42),
+            seed: int = 0
+        ) -> int:
+        """Create mosaics like the ones VideOCR sends to the detection model, from the existing images.
+
+        VideOCR does not detect the text frame by frame: it crops the subtitle zone of about 20
+        frames, stitches them in one grid, and this grid is shrunk again before the detection. A
+        model that never saw many small lines in one image misses some of them, and VideOCR then
+        drops the frames.
+
+        The images are saved in `<dataset folder>/<name>/` and the labels in
+        `<dataset folder>/<name>.txt`, in the same format and with the same `data_dir` as the other
+        label files. The existing images and labels are not modified. Each mosaic only uses frames
+        of one episode, so the train and test sets stay separated.
+
+        Args:
+            count (int): Number of mosaics to create.
+            name (str, optional): Name of the image folder and of the label file. Do not start it
+                with `detImages_`: the notebooks also cut the recognition crops from these files.
+                Defaults to `'mosaics'`.
+            cell_width (tuple[int, int], optional): Minimum and maximum width of a cell, in pixels.
+                VideOCR uses 720 by default. Defaults to `(440, 960)`.
+            zone_share (tuple[float, float], optional): Minimum and maximum share of the frame
+                height used by the subtitle zone, from the bottom. VideOCR uses 1/3 by default.
+                Defaults to `(0.22, 0.42)`.
+            seed (int, optional): Seed of the random draws. Defaults to `0`.
+
+        Returns:
+            int: Number of text lines in the mosaics.
+
+        Raises:
+            FileExistsError: If the label file already exists.
+            ValueError: If no frame has text in the subtitle zone.
+        """
+        root = Path(self.path).parent
+        labels = root / f'{name}.txt'
+        if labels.exists():
+            raise FileExistsError(f'{labels} already exists, delete it to create the mosaics again')
+
+        mosaics = save_mosaics(
+            images=self.images, root=root, folder=name, count=count,
+            cell_width=cell_width, zone_share=zone_share, seed=seed
+        )
+        self.save_dataframe(str(labels), mosaics)
+        return sum(len(mosaic['annotations']) for mosaic in mosaics)
 
     def save_dataframe(self, path: str, data):
         with open(path, 'w', encoding='utf-8') as f:
