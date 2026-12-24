@@ -5,23 +5,30 @@ Global:
   use_ema: true
   ema_decay: 0.9997
   ema_decay_type: threshold
-  epoch_num: &epoch_num 500
+  epoch_num: &epoch_num 3 # fine-tune léger (500 = entraînement complet)
   log_smooth_window: 20
   print_batch_step: 10
-  save_model_dir: ./output/PP-OCRv6_small_det
-  save_epoch_step: 10
+  # Un dossier par essai : un nouvel entraînement écrase les poids déjà présents
+  save_model_dir: /home/nikto/Data/PaddleOCRAnimation/training/PP-OCRv6_small_det/01_leger
+  save_epoch_step: 1
   eval_batch_step:
   - 0
-  - 1500
+  - 1330 # 3 évals par epoch (3990 itérations), dont une juste avant chaque sauvegarde
   cal_metric_during_train: false
   checkpoints: null
-  pretrained_model: null
+  pretrained_model: /home/nikto/Data/PaddleOCRAnimation/weights/Official/Det/PP-OCRv6_small_det_pretrained.pdparams
   save_inference_dir: null
   use_visualdl: false
   infer_img: doc/imgs_en/img_10.jpg
   save_res_path: ./checkpoints/det_db/predicts_db.txt
   d2s_train_image_shape: [3, 640, 640]
   distributed: true
+
+# `upload_model: false` : graphiques seulement. Par défaut, PaddleOCR envoie les poids à chaque éval et à chaque epoch, et
+# W&B en garde une copie dans ~/.cache. Ce paramètre demande ppocr_ext/wandb_upload_model.patch dans le clone.
+wandb:
+  project: PaddleOCRAnimation-v6-det
+  upload_model: false
 
 Architecture:
   model_type: det
@@ -59,8 +66,8 @@ Optimizer:
   beta2: 0.999
   lr:
     name: Cosine
-    learning_rate: 0.001 #(8*8c)
-    warmup_epoch: 2
+    learning_rate: 0.0001 # 0.001 est prévu pour un batch total de 64 (8 GPU x 8), ici 8
+    warmup_epoch: 0.25 # environ 1000 itérations
   regularizer:
     name: L2
     factor: 1.0e-05
@@ -83,10 +90,13 @@ Metric:
 Train:
   dataset:
     name: SimpleDataSet
-    data_dir: ./train_data/icdar2015/text_localization/
+    data_dir: /home/nikto/Data/PaddleOCRAnimation/Image_dataset/train/det_images
     label_file_list:
-      - ./train_data/icdar2015/text_localization/train_icdar2015_label.txt
-    ratio_list: [1.0]
+      - /home/nikto/Data/PaddleOCRAnimation/Image_dataset/train/det_images/detImages_text.txt
+      # Et non detImages_noText.txt : PaddleOCR ignore les images sans aucune boîte
+      # (voir detDataset.save_no_text_for_paddle)
+      - /home/nikto/Data/PaddleOCRAnimation/Image_dataset/paddle_det_labels/train_noText.txt
+    ratio_list: [1.0, 1.0] # part de chaque fichier utilisée à chaque epoch
     transforms:
     - DecodeImage:
         img_mode: BGR
@@ -153,9 +163,10 @@ Train:
 Eval:
   dataset:
     name: SimpleDataSet
-    data_dir: ./train_data/icdar2015/text_localization/
+    data_dir: /home/nikto/Data/PaddleOCRAnimation/Image_dataset/test/det_images
     label_file_list:
-      - ./train_data/icdar2015/text_localization/test_icdar2015_label.txt
+      - /home/nikto/Data/PaddleOCRAnimation/Image_dataset/test/det_images/detImages_text.txt
+      - /home/nikto/Data/PaddleOCRAnimation/Image_dataset/paddle_det_labels/test_noText.txt
     transforms:
     - DecodeImage:
         img_mode: BGR

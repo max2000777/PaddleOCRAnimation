@@ -74,6 +74,9 @@ Le paquet `PaddleOCRAnimation/` produit des données ; l'entraînement se fait d
   - Installation : copier le fichier dans `<PaddleOCR>/ppocr/data/imaug/`, puis ajouter
     `from .make_unclip_calibrated_map import MakeShrinkMapUnclip, MakeBorderMapUnclip` dans son `__init__.py`.
   - `unclip_ratio` est défini une seule fois (ancre YAML dans `PostProcess`).
+- **W&B sans les poids** (`wandb.upload_model: false`) : PaddleOCR n'a pas cette option, elle vient de
+  `ppocr_ext/wandb_upload_model.patch`.
+  - Installation : `git apply <ce dépôt>/fine_tunning_paddleOCR/ppocr_ext/wandb_upload_model.patch` depuis `<PaddleOCR>`.
 - **`PostProcess` et `Eval/DetResizeForTest` du det = valeurs du pipeline** (0.3 / 0.6 / 1.5, 64 / min) et non celles
   de la config officielle v6 (0.2 / 0.45 / 1.4), pour que le hmean de l'éval reflète l'usage réel.
 - **Rec : `max_text_length: 25` gardé** pour le premier fine-tune v6.

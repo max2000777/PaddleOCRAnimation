@@ -121,10 +121,24 @@ Machine : RTX 4070 Ti Super 16 Go, 32 Go de DDR5.
   un batch d'éval de 1.
 - **À faire :** `PP-OCRv6_small_rec.yml` n'a pas encore ces réglages. `french_PP-OCRv5_mobile_rec.yml` les a déjà.
 
+### Pièges PaddleOCR (det), mesurés le 24 décembre 2026
+
+- **Images sans texte ignorées en silence :** une liste de boîtes vide (`[]`) fait charger une autre image à la place.
+  Mesuré avec son chargeur : 0 image sans texte chargée sur 69 tirées au train. À l'éval, les 814 du test seraient
+  toutes remplacées par la même image.
+- **Solution :** `detDataset.save_no_text_for_paddle` (notebook 01) écrit `paddle_det_labels/*_noText.txt`, avec une zone
+  `###` de 2 px par image. À utiliser dans les configs à la place de `detImages_noText.txt`, qui garde `[]`.
+- Les configs du det v5 mobile listaient aussi les images sans texte : elles n'ont probablement jamais servi.
+
 ### Création du dataset
 
 - Réglages de départ, pas encore validés par un entraînement : `padding=0.1` (10 % de la hauteur de ligne) et
-  `p_timing=0.01`.
+  `p_timing=0.02` pour le train, `0.01` pour le test. Mesuré sur un essai réduit des 98 MKV (`p_timing=0.001`) :
+  - Lignes exactes du rec v6 small officiel selon le padding (874 lignes, images à 720 px de large) : 58,6 % à 0,
+    61,9 % à 0.05, 64,3 % à 0.1, 67,2 % à 0.15, 65,0 % à 0.2. L'écart entre 0.1 et 0.15 n'est plus significatif avec
+    des boîtes bruitées (65,7 % contre 64,5 %). Si les « ... » restent coupés, essayer 0.15 en premier.
+  - 60 % des lignes dépassent 23 caractères. Lignes utiles au train du rec, extrapolées : environ 5 200 à 0.01 et
+    10 400 à 0.02.
   - Marge médiane du det v6 small officiel, en % de la hauteur (272 lignes, images réduites à 720 px de large) :
     gauche 13, haut 13, droite 3, bas 1.
 - Séparer train et test **par séries entières**. `train_test_split` tire image par image et `traintestsplit` crop par

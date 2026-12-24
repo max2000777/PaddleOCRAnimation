@@ -1,0 +1,29 @@
+diff --git a/ppocr/utils/loggers/wandb_logger.py b/ppocr/utils/loggers/wandb_logger.py
+index 44cbfc1..dae6dbf 100644
+--- a/ppocr/utils/loggers/wandb_logger.py
++++ b/ppocr/utils/loggers/wandb_logger.py
+@@ -12,6 +12,7 @@ class WandbLogger(BaseLogger):
+         entity=None,
+         save_dir=None,
+         config=None,
++        upload_model=True,
+         **kwargs,
+     ):
+         try:
+@@ -26,6 +27,7 @@ class WandbLogger(BaseLogger):
+         self.id = id
+         self.save_dir = save_dir
+         self.config = config
++        self.upload_model = upload_model
+         self.kwargs = kwargs
+         self.entity = entity
+         self._run = None
+@@ -68,6 +70,8 @@ class WandbLogger(BaseLogger):
+         self.run.log(updated_metrics, step=step)
+ 
+     def log_model(self, is_best, prefix, metadata=None):
++        if not self.upload_model:
++            return
+         model_path = os.path.join(self.save_dir, prefix + ".pdparams")
+         artifact = self.wandb.Artifact(
+             "model-{}".format(self.run.id), type="model", metadata=metadata

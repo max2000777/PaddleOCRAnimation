@@ -551,6 +551,46 @@ class detDataset(paddleDataset):
                     f.write(rec_text)
     
 
+    def save_no_text_for_paddle(self, path: str | Path) -> int:
+        """Write the images without text in a label file that PaddleOCR really uses for training.
+
+        Why this file is needed: in our labels an image without text has an empty list (`[]`),
+        which is correct, but PaddleOCR considers it as an invalid sample. `DetLabelEncode`
+        returns `None` when there is no box, then `SimpleDataSet` silently loads another image:
+        - during training, a random one: the model never sees an image where the right answer is
+          "no text", although these images are there to avoid boxes on the drawings;
+        - during eval, the next image with text, which is then counted several times: the score is
+          wrong and the eval very slow.
+
+        How it is avoided: each image gets one box of 2x2 px in the top left corner, with the
+        transcription `###`. For the detection, `###` means "area to ignore": these few pixels do
+        not count in the loss nor in the metric. The list is no longer empty, so the image is
+        loaded, and everything else in the image is learned as background.
+
+        This file is only for the PaddleOCR detection configs (`label_file_list`, together with
+        the usual file of images with text). The original labels must keep `[]`: our own eval does
+        not know `###` and would count each of these boxes as a missed line. So do not save it as
+        `det_images/detImages_*.txt`, which the notebooks read.
+
+        Args:
+            path (str | Path): File to write, replaced if it exists. The image paths are copied
+                as they are: `data_dir` is still the folder of the original label file.
+
+        Returns:
+            int: Number of images written. Images with text are skipped.
+        """
+        if Path(path).resolve() == Path(self.path).resolve():
+            raise ValueError(f'{path} is the original label file, it should not be replaced')
+
+        ignored_box = {'transcription': '###', 'points': [[0, 0], [2, 0], [2, 2], [0, 2]]}
+        no_text = [
+            {'image_path': image['image_path'], 'annotations': [ignored_box]}
+            for image in self.images if not image['annotations']
+        ]
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.save_dataframe(str(path), no_text)
+        return len(no_text)
+
     def save_dataframe(self, path: str, data):
         with open(path, 'w', encoding='utf-8') as f:
             for item in data:
