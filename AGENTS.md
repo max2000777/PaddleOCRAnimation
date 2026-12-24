@@ -74,6 +74,11 @@ Le paquet `PaddleOCRAnimation/` produit des données ; l'entraînement se fait d
   - Installation : copier le fichier dans `<PaddleOCR>/ppocr/data/imaug/`, puis ajouter
     `from .make_unclip_calibrated_map import MakeShrinkMapUnclip, MakeBorderMapUnclip` dans son `__init__.py`.
   - `unclip_ratio` est défini une seule fois (ancre YAML dans `PostProcess`).
+- **Recadrage serré d'un lot sur deux** (det) : `TightCropCollator` (`ppocr_ext/tight_crop_collator.py`), activé par
+  `Train.loader.collate_fn`. Sans lui, les petites images façon VobSub ne sont vues qu'entourées de noir (cadre de
+  640 × 640 de `RandomCrop`), et le modèle perd leur détection (mesures dans `NOTES.md`).
+  - Installation : copier le fichier dans `<PaddleOCR>/ppocr/data/`, puis ajouter
+    `from .tight_crop_collator import TightCropCollator` dans `collate_fn.py`, au même endroit.
 - **W&B sans les poids** (`wandb.upload_model: false`) : PaddleOCR n'a pas cette option, elle vient de
   `ppocr_ext/wandb_upload_model.patch`.
   - Installation : `git apply <ce dépôt>/fine_tunning_paddleOCR/ppocr_ext/wandb_upload_model.patch` depuis `<PaddleOCR>`.

@@ -9,7 +9,7 @@ Global:
   log_smooth_window: 20
   print_batch_step: 10
   # Un dossier par essai : un nouvel entraînement écrase les poids déjà présents
-  save_model_dir: /home/nikto/Data/PaddleOCRAnimation/training/PP-OCRv6_small_det/01_leger
+  save_model_dir: /home/nikto/Data/PaddleOCRAnimation/training/PP-OCRv6_small_det/02_recadrage_serre
   save_epoch_step: 1
   eval_batch_step:
   - 0
@@ -159,6 +159,9 @@ Train:
     drop_last: false
     batch_size_per_card: 8
     num_workers: 8
+    # Un lot sur deux est recadré près du texte, comme les petites images à l'inférence
+    # (voir ppocr_ext/tight_crop_collator.py, à copier dans ppocr/data/)
+    collate_fn: TightCropCollator
 
 Eval:
   dataset:

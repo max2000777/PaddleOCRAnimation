@@ -130,6 +130,34 @@ Machine : RTX 4070 Ti Super 16 Go, 32 Go de DDR5.
   `###` de 2 px par image. À utiliser dans les configs à la place de `detImages_noText.txt`, qui garde `[]`.
 - Les configs du det v5 mobile listaient aussi les images sans texte : elles n'ont probablement jamais servi.
 
+### Premier fine-tune du det v6 (`01_leger`, 24 décembre 2026)
+
+3 epochs, lr 1e-4, 44 min. Meilleur : epoch 2, hmean 0,925 à l'éval (officiel : 0,667). Mesuré sur le test avec les
+réglages du pipeline, images à 720 px de large max sauf mention contraire :
+
+| | officiel | epoch 2 |
+|---|---|---|
+| précision / rappel | 62,0 / 98,4 % | 97,8 / 96,6 % |
+| images sans texte avec au moins une boîte | 30,0 % | 2,5 % |
+| mots courts (6 caractères max) trouvés | 91,8 % | 88,0 % |
+| petites images façon VobSub trouvées, taille d'origine | 99,7 % | 90,7 % |
+
+- **Régression sur les petites images**, qui s'aggrave à chaque epoch (93,8 puis 90,7 puis 89,3 %). Les lignes perdues
+  sont toutes retrouvées si on ajoute une marge noire autour de l'image.
+- **Cause :** `RandomCrop` pose tout dans un cadre de 640 × 640, soit 93 % de noir en médiane autour de ces images. La
+  config officielle fait pareil ; pourquoi le modèle officiel y résiste n'est pas établi.
+- **Solution :** `TightCropCollator`. Deux essais de 250 itérations depuis l'epoch 2, identiques à part ce recadrage :
+
+  | | sans | avec |
+  |---|---|---|
+  | petites images trouvées, taille d'origine | 91,0 % | 98,6 % |
+  | mots courts trouvés | 88,0 % | 95,6 % |
+  | précision / rappel | 97,2 / 97,1 % | 96,3 / 99,3 % |
+  | images sans texte avec au moins une boîte | 3,3 % | 5,0 % |
+  | idem, taille d'origine | 12,3 % | 18,6 % |
+
+  À confirmer sur un run complet (`02_recadrage_serre`). S'il y a trop de fausses boîtes, baisser `prob` (0.5).
+
 ### Création du dataset
 
 - Réglages de départ, pas encore validés par un entraînement : `padding=0.1` (10 % de la hauteur de ligne) et
