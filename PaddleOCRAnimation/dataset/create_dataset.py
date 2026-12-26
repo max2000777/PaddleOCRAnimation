@@ -1,11 +1,19 @@
 from tqdm.auto import tqdm
 import logging
 from pathlib import Path
-from .utilis.create_dataset_utilis import video_to_dataset, redirect_c_stdout_to_logger, dataset_metadata_after, dataset_metadata_before
+from .utilis.create_dataset_utilis import (
+    video_to_dataset, get_annotation_txt_paths, save_annotations, remove_empty_dirs,
+    dataset_metadata_after, dataset_metadata_before
+)
+from .utilis.fonts import check_font_group_weights
+from .utilis.languages import check_secondary_languages, language_from_image_name, plan_languages
+from .utilis.isolated_process import LOG_FILE, configure_logging, run_in_new_process, stop_running_processes
 import os
-from typing import Literal
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Literal, Mapping
+from collections import Counter
 from datetime import datetime
-import gc
+from warnings import warn
 
 logger = logging.getLogger(__name__)
 
@@ -145,7 +153,10 @@ def create_ocr_dataset(
         padding: tuple[int, int, int, int] | tuple[float, float, float, float] | float = (0.005, 0.1, 0.005, 0.1),
         logging_level: Literal['INFO', 'DEBUG', 'WARNING', 'CRITICAL', 'ERROR'] = 'INFO',
         ass_log_level: Literal['INFO', 'DEBUG', 'WARNING', 'CRITICAL', 'ERROR'] | None = 'DEBUG',
-        split_text_nontext_datasets_txt: bool = True
+        split_text_nontext_datasets_txt: bool = True,
+        parallel_videos: int = 4,
+        secondary_languages: Mapping[str, float] | None = None,
+        font_group_weights: Mapping[str, float] | None = None
     ) -> None:
     """
     Automatically generates a complete OCR training dataset from a collection of MKV videos.
@@ -205,6 +216,19 @@ def create_ocr_dataset(
             The logging level of the log file. By default `INFO`.
         ass_log_level (Literal | None): 
             The log level of the libass related outs.
+        parallel_videos (int, optional):
+            Number of videos processed at the same time, each in its own process. Each one needs
+            up to 2 GB of memory. Defaults to 4.
+        secondary_languages (Mapping[str, float] | None, optional):
+            Share of the images with text to create in other languages, for example `{'eng': 0.15}`.
+            The language is drawn again at each timing, among the tracks of the video. The videos
+            without a complete track in these languages stay in the preferred language, and the
+            others compensate. The share really obtained is written in the metadata.
+            Defaults to None (only the preferred language).
+        font_group_weights (Mapping[str, float] | None, optional):
+            Relative chance of each group of fonts (the directories of `libs/fonts`) when the font of a
+            subtitle is replaced, for example `{'standard': 0.9, 'stylized': 0.1}`. A missing group is
+            never drawn. Defaults to None (`fonts.FONT_GROUP_WEIGHTS`).
 
     Workflow:
         1. **Directory setup:** Uses `path_check()` to validate and/or create all
@@ -218,7 +242,8 @@ def create_ocr_dataset(
            - Writes OCR annotations (text and bounding boxes) to `dataset.txt`.
         6. **Logging and cleanup:** All progress and warnings are written to
            `create_ocr_dataset.log`. C library output (from `libass`) is redirected
-           to the logger to avoid terminal spam.
+           to the logger to avoid terminal spam. A video that fails is reported at the end
+           and does not stop the others.
 
     Outputs:
         The following structure is created by default under the dataset directory:
@@ -235,7 +260,6 @@ def create_ocr_dataset(
     Side Effects:
         - Creates multiple folders and files on disk.
         - Logs all activity to `create_ocr_dataset.log`.
-        - Redirects `stdout` and `stderr` temporarily to capture C library output.
 
     Example:
         >>> create_ocr_dataset(
@@ -244,6 +268,8 @@ def create_ocr_dataset(
         ... )
 
     Notes:
+        - Called from a script, this function must be under `if __name__ == '__main__':`,
+          because each new process imports the script again.
         - This function handles *all* MKV files found recursively in `main_mkv_path`.
         - Images are automatically categorized into `text/` or `no_text/` based on
           whether subtitles are active at the selected timestamp.
@@ -252,6 +278,12 @@ def create_ocr_dataset(
           internally during frame generation.
         - Metatata are written in `<dataset_path>/dataset_metadata.txt`
     """
+    secondary_languages = secondary_languages or {}
+    # before any directory is created
+    check_secondary_languages(preferd_sub_language, secondary_languages)
+    if font_group_weights:
+        check_font_group_weights(font_group_weights)
+
     main_mkv_path, image_save_path, no_text_image_save_path, test_image_save_path, test_no_text_image_save_path, dataset_path, attachement_path, extracted_sub_path = path_check(
         main_mkv_path=main_mkv_path, 
         image_root_dir=image_root_dir, 
@@ -261,62 +293,87 @@ def create_ocr_dataset(
         attachement_path = attachement_path
     )
 
-    logging.basicConfig(
-        filename='create_ocr_dataset.log', level=logging_level,
-        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-        encoding='utf-8'
-    )
+    configure_logging(logging_level)
 
     mkv_files = list(Path(main_mkv_path).rglob("*.mkv"))
     logger.info(f'starting, found {len(mkv_files)} mkv in "{main_mkv_path}"')
-
-    fd_stdout = os.dup(1) # libass is a c library, 
-    fd_stderr = os.dup(2) # we need to redirect sdout
-    w_fd = redirect_c_stdout_to_logger(ass_log_level=ass_log_level)
+    language_plan = plan_languages(mkv_files, primary=preferd_sub_language, secondary=secondary_languages)
 
     dataset_metadata_before(dataset_path=dataset_path, main_mkv_path=main_mkv_path,
                             preferd_sub_language=preferd_sub_language, save_format=save_format,
-                            multiline=multiline, padding = padding)
+                            multiline=multiline, padding = padding, secondary_languages=secondary_languages,
+                            font_group_weights=font_group_weights)
     
     start_time = datetime.now()
 
-    n_text_image, n_no_text_image, skipped = 0, 0, 0
-    for mkv in tqdm(mkv_files):
-        logger.debug(f'starting {mkv}')
-        text, no_text = video_to_dataset(
-            video_path=mkv,
-            extracted_sub_path=extracted_sub_path,
-            preferd_sub_language=preferd_sub_language,
-            no_text_image_save_path=no_text_image_save_path,
-            test_image_save_path=test_image_save_path,
-            test_no_text_image_save_path =test_no_text_image_save_path,
-            dataset_path=dataset_path,
-            root_mkv_path=str(main_mkv_path),
-            attachement_path=attachement_path,
-            image_save_path=image_save_path,
-            save_format=save_format,
-            multiline=multiline,
-            p_timing=p_timing,
-            padding= padding,
-            use_transparency= use_transparency,
-            train_test_split=train_test_split,
-            split_text_nontext_datasets_txt=split_text_nontext_datasets_txt
-        )
-        n_text_image += text
-        n_no_text_image += no_text
-        if text == 0 and no_text == 0:
-            skipped +=1
-        
-        gc.collect() # trying to prevent memory leak
+    annotation_paths = get_annotation_txt_paths(
+        train_test_split=train_test_split, image_save_path=image_save_path,
+        no_text_image_save_path=no_text_image_save_path, test_image_save_path=test_image_save_path,
+        test_no_text_image_save_path=test_no_text_image_save_path,
+        split_text_nontext_datasets_txt=split_text_nontext_datasets_txt
+    )
 
-    os.dup2(fd_stdout, 1)
-    os.dup2(fd_stderr, 2)
-    os.close(w_fd)
+    n_text_image, n_no_text_image, skipped = 0, 0, 0
+    languages = Counter()
+    failed = []
+    # These threads only wait for the process of their video
+    with ThreadPoolExecutor(max_workers=parallel_videos) as executor:
+        futures = {
+            executor.submit(
+                run_in_new_process,
+                video_to_dataset,
+                logging_level=logging_level,
+                ass_log_level=ass_log_level,
+                video_path=mkv,
+                extracted_sub_path=extracted_sub_path,
+                preferd_sub_language=preferd_sub_language,
+                secondary_languages=language_plan.get(mkv),
+                font_group_weights=font_group_weights,
+                no_text_image_save_path=no_text_image_save_path,
+                test_image_save_path=test_image_save_path,
+                test_no_text_image_save_path=test_no_text_image_save_path,
+                dataset_path=dataset_path,
+                root_mkv_path=main_mkv_path,
+                attachement_path=attachement_path,
+                image_save_path=image_save_path,
+                multiline=multiline,
+                p_timing=p_timing,
+                padding=padding,
+                use_transparency=use_transparency,
+                train_test_split=train_test_split,
+                # One more than its share, because a video hardly uses the CPU while its subtitles are extracted
+                n_threads=os.cpu_count() // parallel_videos + 1
+            ): mkv for mkv in mkv_files
+        }
+        try:
+            for future in tqdm(as_completed(futures), total=len(futures)):
+                mkv = futures[future]
+                try:
+                    images = future.result()
+                    text, no_text = save_annotations(images, annotation_paths, save_format)
+                    languages.update(language_from_image_name(image.image_path) for image in images if image.event_list)
+                except Exception:
+                    # BrokenProcessPool if libass crashed or if the memory ran out
+                    logger.exception(f'{mkv} : video skipped')
+                    failed.append(mkv.name)
+                    text, no_text = 0, 0
+                n_text_image += text
+                n_no_text_image += no_text
+                if text == 0 and no_text == 0:
+                    skipped += 1
+        except KeyboardInterrupt:
+            executor.shutdown(wait=False, cancel_futures=True)
+            stop_running_processes()
+            raise
+
+    remove_empty_dirs(attachement_path)
+    if failed:
+        warn(f"{len(failed)} videos failed, see {LOG_FILE} : {', '.join(failed)}")
 
     dataset_metadata_after(n_video_found=len(mkv_files), n_video_skiped=skipped,
                            n_images_text=n_text_image, n_images_no_text=n_no_text_image,
                            dataset_text_path=os.path.join(dataset_path, 'dataset.txt'),
-                           start_time=start_time)
+                           start_time=start_time, languages=languages)
     
     logger.info(f"Process done, {n_text_image} images with text, {n_no_text_image} images without.")
     print(n_text_image, n_no_text_image)

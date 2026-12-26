@@ -24,4 +24,4 @@ dependencies = ["opencv-python",
 packages = ["PaddleOCRAnimation"]
 
 [tool.setuptools.package-data]
-"PaddleOCRAnimation" = ["libs/windows/*.dll", "libs/linux/*", "libs/fonts/*.ttf"]
+"PaddleOCRAnimation" = ["libs/windows/*.dll", "libs/linux/*", "libs/fonts/*.ttf", "libs/fonts/*/*"]

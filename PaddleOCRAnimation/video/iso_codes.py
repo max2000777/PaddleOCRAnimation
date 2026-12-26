@@ -1,3 +1,5 @@
+import re
+
 # this dict is used to detect the langage in a external subtitle
 iso_639_dict = {
     "aa": "aar",
@@ -41,7 +43,7 @@ iso_639_dict = {
     "eo": "epo",
     "es": "spa",
     "et": "est",
-    "eu": "Baq",
+    "eu": "baq",
     "fa": "per",
     "ff": "ful",
     "fi": "fin",
@@ -186,3 +188,45 @@ iso_639_dict = {
     "zh": "chi",
     "zu": "zul"
 }
+
+# Some languages have two 3-letter codes: ffprobe and iso_639_dict use the first standard (ISO 639-2/B),
+# but subtitle files are often named with the second one (ISO 639-2/T)
+iso_639_2t_to_2b = {
+    "bod": "tib",
+    "ces": "cze",
+    "cym": "wel",
+    "deu": "ger",
+    "ell": "gre",
+    "eus": "baq",
+    "fas": "per",
+    "fra": "fre",
+    "hye": "arm",
+    "isl": "ice",
+    "kat": "geo",
+    "mkd": "mac",
+    "mri": "mao",
+    "msa": "may",
+    "mya": "bur",
+    "nld": "dut",
+    "ron": "rum",
+    "slk": "slo",
+    "sqi": "alb",
+    "zho": "chi"
+}
+
+
+def language_from_filename(filename: str) -> str:
+    """Return the language written before the extension of a subtitle file, as media players do.
+
+    Args:
+        filename (str): Name of the file, such as `episode.fr.srt`, `episode.fre.srt` or `episode.fra.ass`.
+
+    Returns:
+        str: ISO 639-2/B code (`fre` for French), or `inconnu` if no language is recognized.
+    """
+    match = re.search(r"\.([a-z]{2,3})\.(srt|ass)$", filename)
+    if match is None:
+        return 'inconnu'
+    code = match.group(1)
+    code = iso_639_dict.get(code) or iso_639_2t_to_2b.get(code, code)
+    return code if code in iso_639_dict.values() else 'inconnu'

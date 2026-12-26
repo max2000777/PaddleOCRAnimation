@@ -2,26 +2,32 @@ Global:
   model_name: PP-OCRv6_small_rec
   debug: false
   use_gpu: true
-  epoch_num: 100
+  epoch_num: 15 # fine-tune léger (100 = entraînement complet)
   log_smooth_window: 20
   print_batch_step: 10
-  save_model_dir: ./output/PP-OCRv6_small_rec
-  save_epoch_step: 10
-  eval_batch_step: [0, 2000]
-  cal_metric_during_train: true
-  pretrained_model:
+  # À compléter au lancement avec un dossier par essai (-o Global.save_model_dir=...), sinon les poids sont écrasés
+  save_model_dir: /home/nikto/Data/PaddleOCRAnimation/training/PP-OCRv6_small_rec
+  save_epoch_step: 3 # comme l'éval : chaque sauvegarde a son score
+  eval_batch_step: [0, 2000] # ignoré, remplacé par eval_batch_epoch
+  eval_batch_epoch: 3 # une éval toutes les 3 epochs
+  cal_metric_during_train: false # score du train, affichage seulement : à true, vitesse divisée par deux
+  pretrained_model: /home/nikto/Data/PaddleOCRAnimation/weights/Official/Rec/PP-OCRv6_small_rec_pretrained.pdparams
   checkpoints:
   save_inference_dir:
   use_visualdl: false
   infer_img: doc/imgs_words/ch/word_1.jpg
   character_dict_path: ppocr/utils/dict/ppocrv6_dict.txt
-  max_text_length: &max_text_length 25
+  # Pas de max_text_length ici : il écraserait celui de l'Eval
   infer_mode: false
   use_space_char: true
   distributed: true
   save_res_path: ./output/rec/predicts_ppocrv6_small.txt
   d2s_train_image_shape: [3, 48, 320]
 
+# `upload_model: false` demande ppocr_ext/wandb_upload_model.patch dans le clone
+wandb:
+  project: PaddleOCRAnimation-v6-rec
+  upload_model: false
 
 Optimizer:
   name: Adam
@@ -29,8 +35,8 @@ Optimizer:
   beta2: 0.999
   lr:
     name: Cosine
-    learning_rate: 0.0005
-    warmup_epoch: 5
+    learning_rate: 0.00005 # 0.0005 est prévu pour un batch total de 1024 (8 GPU x 128), ici 92 en moyenne
+    warmup_epoch: 1
   regularizer:
     name: L2
     factor: 3.0e-05
@@ -57,7 +63,7 @@ Architecture:
             fc_decay: 0.00001
       - NRTRHead:
           nrtr_dim: 384
-          max_text_length: *max_text_length
+          max_text_length: &max_text_length 25
 
 Loss:
   name: MultiLoss
@@ -71,15 +77,16 @@ PostProcess:
 Metric:
   name: RecMetric
   main_indicator: acc
+  ignore_space: false # true par défaut : un espace manquant ne compterait pas comme une erreur
 
 Train:
   dataset:
     name: MultiScaleDataSet
     ds_width: false
-    data_dir: ./train_data/
+    data_dir: /home/nikto/Data/PaddleOCRAnimation/Image_dataset/rec_images
     ext_op_transform_idx: 1
     label_file_list:
-    - ./train_data/train_list.txt
+    - /home/nikto/Data/PaddleOCRAnimation/Image_dataset/rec_images/recTrain.txt
     transforms:
     - DecodeImage:
         img_mode: BGR
@@ -91,6 +98,7 @@ Train:
         max_text_length: *max_text_length
     - RecAug:
     - MultiLabelEncode:
+        max_text_length: *max_text_length
         gtc_encode: NRTRLabelEncode
     - KeepKeys:
         keep_keys:
@@ -115,16 +123,18 @@ Train:
 Eval:
   dataset:
     name: SimpleDataSet
-    data_dir: ./train_data
+    data_dir: /home/nikto/Data/PaddleOCRAnimation/Image_dataset/rec_images
     label_file_list:
-    - ./train_data/val_list.txt
+    - /home/nikto/Data/PaddleOCRAnimation/Image_dataset/rec_images/recTest.txt
     transforms:
     - DecodeImage:
         img_mode: BGR
         channel_first: false
     - MultiLabelEncode:
+        max_text_length: 1000 # sinon une ligne trop longue est remplacée par une autre
         gtc_encode: NRTRLabelEncode
     - RecResizeImg:
+        eval_mode: true # garde les proportions des lignes longues, comme à l'inférence
         image_shape: [3, 48, 320]
     - KeepKeys:
         keep_keys:
@@ -136,5 +146,5 @@ Eval:
   loader:
     shuffle: false
     drop_last: false
-    batch_size_per_card: 128
+    batch_size_per_card: 1 # imposé par eval_mode : les largeurs diffèrent
     num_workers: 4

@@ -25,7 +25,9 @@ ces deux logiciels. Toute décision doit donc être jugée par rapport à ce que
   `inference.yml`). `Global.model_name` dans `inference.yml` doit être exactement le nom du dossier, sinon PaddleX
   refuse le modèle.
 - VideOCR réduit les crops vidéo à 720 px de large max. Subtitle Edit entoure chaque image VobSub d'un cadre noir de
-  10 px puis d'un cadre transparent de 10 px (reproduit par `simulate_CreateDoubleBorder` dans `disturb.py`).
+  10 px puis d'un cadre transparent de 10 px (reproduit par `simulate_CreateDoubleBorder` dans `disturb.py`). Sa
+  conversion par lot ne garde d'abord qu'une couleur, en noir sur blanc (option « Isolate VobSub colors for OCR », cochée
+  par défaut, reproduite par `color_isolation.py`). Sa fenêtre d'OCR ne le fait pas.
 
 ## Architecture
 
@@ -41,10 +43,19 @@ Le paquet `PaddleOCRAnimation/` produit des données ; l'entraînement se fait d
    instant tiré au hasard, l'outil produit :
    - la frame avec sous-titres ;
    - une frame sans texte (exemple négatif) ;
-   - des petites images transparentes façon VobSub (`events_to_dataset.py`).
+   - des petites images transparentes façon VobSub (`events_to_dataset.py`), dont une sur quatre en noir sur blanc comme
+     dans la conversion par lot de Subtitle Edit (`utilis/color_isolation.py`, nom en `_iso.png`).
 
    L'augmentation est dans `utilis/disturb.py` : style, texte (ponctuation, mots seuls…) et image (crop, flou, JPEG…).
    Toute transformation géométrique d'image doit mettre à jour les `Box` associées.
+
+   La langue est tirée à chaque instant (`utilis/languages.py`) : `preferd_sub_language`, plus les parts demandées dans
+   `secondary_languages`. Elle est écrite dans le nom des images (`_s<piste>_<langue>_t<instant>`), donc aussi dans
+   celui des crops rec. Les mots et la ponctuation propres au français ne sont ajoutés qu'aux pistes `fre`.
+
+   La police est remplacée dans 60 % des styles modifiés (`utilis/fonts.py`) : tirage d'un groupe, puis d'une famille parmi
+   celles du dépôt (`libs/fonts/standard`, `stylized`, `decorative`). La chance de chaque groupe se règle avec
+   `font_group_weights`. N'y mettre que des polices libres, car le dépôt est public (licences dans `libs/fonts/README.md`).
 4. **Formats PaddleOCR** (`dataset/detDataset.py`, `recDataset.py`) :
    - det : `chemin\t[{"transcription": ..., "points": [[x,y]×4]}]` ; la transcription `###` marque une zone à
      ignorer ;
@@ -116,9 +127,10 @@ python -m pytest tests/sub_test.py::test_sort_event
 
 **Créer un dataset** avec `notebooks/01_create_dataset.ipynb`, ou en Python :
 ```python
-create_ocr_dataset(main_mkv_path=..., dataset_path=..., padding=0.1, p_timing=0.01)
+create_ocr_dataset(main_mkv_path=..., dataset_path=..., padding=0.1, p_timing=0.01, secondary_languages={'eng': 0.15})
 ```
-Un appel pour le train et un pour le test, avec des séries différentes (voir `NOTES.md`). Sans `dataset_path`,
+Un appel pour le train et un pour le test, avec des séries différentes (voir `NOTES.md`). Dans un script, placer l'appel
+sous `if __name__ == '__main__':`, car chaque épisode est traité dans un nouveau processus. Sans `dataset_path`,
 le dossier `dataset/` (ignoré par git) est créé dans le répertoire courant, avec `det_images/`, `extracted_subs/` et
 `attachements/`.
 

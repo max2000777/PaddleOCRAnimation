@@ -29,10 +29,10 @@ def test_is_split_karaoke(texts, expected):
 def test_timing_to_dataset_skips_split_karaoke():
     events = make_events("k", "a")
     doc = SimpleNamespace(nb_event_dans_frame=lambda *a, **k: (len(events), events))
-    # no extract_frame_as_pil: the frame must be skipped before reading the video
+    # no frame_reader: the frame must be skipped before reading the video
     vid = SimpleNamespace(path="fake.mkv", docs={0: doc})
     assert create_dataset_utilis.timing_to_dataset(
-        timing_sec=1.0, vid=vid, selected_sub_id=0, no_text_image_save_path="", image_save_path="",
+        timing_sec=1.0, vid=vid, frame_reader=None, selected_sub_id=0, no_text_image_save_path="", image_save_path="",
         test_image_save_path="", test_no_text_image_save_path="", dataset_path=""
     ) == []
 

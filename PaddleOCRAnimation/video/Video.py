@@ -1,7 +1,6 @@
 from os.path import exists, dirname, abspath, join, relpath, basename
 from shutil import which, copy
 import subprocess
-from io import BytesIO
 from json import loads
 from PIL import Image, ImageDraw, ImageFont
 from datetime import timedelta
@@ -18,7 +17,7 @@ import re
 import importlib.resources
 from pathlib import Path
 import logging
-from .iso_codes import iso_639_dict
+from .iso_codes import language_from_filename
 from ..dataset.utilis.disturb import disturb_image, style_transform
 from .classes import eventWithPilList, eventWithPil, FrameToBoxEvent, FrameToBoxResult, SubTrackInfo
 from ..video.utilis import detect_text_line_xyxy, adjust_box_to_baseline, split_ass_drawing
@@ -38,7 +37,7 @@ except OSError as e:
         "l'installer en faisant (sur Ubuntu) :\nsudo apt install libgl1"
         )
 else:
-    import cv2
+    from .frame_reader import FrameReader
 
 class NoCorrectSubFound(Exception):
     """used to indicate that no correct sub has been found in a mkv
@@ -219,19 +218,10 @@ class Video:
         for file in files_in_dir:
             # sometimes a sub can be next to the mkv file
             # media players detect thoses by default, we try to recreate that
-            regex = re.findall(
-                pattern=r"\.([a-z]{2})\.(srt|ass)$",
-                string=file
-            )
-            if len(regex)==1 and len(regex[0])==2 and regex[0][0] in iso_639_dict:
-                # a language was decected in the name of the external subfile
-                lang = iso_639_dict[regex[0][0]]
-            else:
-                lang = 'inconnu'
             info_sous_titres = {
                     'index': None,
                     'id_sub': id_sub,
-                    'langage': lang,
+                    'langage': language_from_filename(file),
                     'title': file,
                     'codec': 'ass' if file.endswith('.ass') else 'subrip',
                     'nb_frames': None,
@@ -256,6 +246,7 @@ class Video:
     correspondant au timestamp spécifié (en secondes ou en objet timedelta).
     L'image extraite est convertie en format RGBA compatible PIL.
     Si OpenCV ne sait pas décoder la vidéo (AV1 par exemple), ffmpeg prend le relais.
+    Pour lire plusieurs images d'une même vidéo, `FrameReader` est plus rapide.
 
     Args:
         timestamp (int | timedelta):
@@ -265,10 +256,6 @@ class Video:
     Returns:
         Image: L'image extraite à l'instant donné, au format PIL.Image (RGBA).
     """
-        mkv_path = self.path
-        cap = cv2.VideoCapture(mkv_path)
-        if not cap.isOpened():
-            raise IOError(f"Impossible d'ouvrir la vidéo : {mkv_path}")
         if isinstance(timestamp, timedelta):
             timestamp = float(timestamp.total_seconds())
         if not (isinstance(timestamp, float) or isinstance(timestamp, int)):
@@ -280,44 +267,9 @@ class Video:
             raise ValueError(
                 f"La vidéo ({self.duree:.0f}s) est plus courte que le timestamp ({timestamp:.0f})"
             )
-        
-        fps = cap.get(cv2.CAP_PROP_FPS)
-        frame_idx = int(round(timestamp * fps))
-        cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
-        ret, timestampo = cap.read()
 
-        cap.release()
-
-        if not ret:
-            return self._extract_frame_with_ffmpeg(timestamp)
-
-        frame_rgb = cv2.cvtColor(timestampo, cv2.COLOR_BGR2RGB)
-        pil_image = Image.fromarray(frame_rgb, mode='RGB').convert("RGBA")
-
-        del cap, ret, timestampo
-
-        return pil_image
-
-    def _extract_frame_with_ffmpeg(self, timestamp: float) -> Image.Image:
-        """Extract a frame with ffmpeg, slower than OpenCV but able to decode more codecs.
-
-        Args:
-            timestamp (float): Time in seconds.
-
-        Raises:
-            ValueError: If ffmpeg cannot read the frame either.
-        """
-        # 2 threads: the dataset generation already extracts many frames in parallel
-        commande = [
-            "ffmpeg", "-v", "error", "-threads", "2", "-ss", str(timestamp), "-i", abspath(self.path),
-            "-map", "0:v:0", "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "-"
-        ]
-        resultat = subprocess.run(commande, capture_output=True, stdin=subprocess.DEVNULL)
-        if resultat.returncode != 0 or not resultat.stdout:
-            raise ValueError(
-                f"Impossible de lire la frame {timestamp} : {resultat.stderr.decode('utf-8', 'replace').strip()}"
-            )
-        return Image.open(BytesIO(resultat.stdout)).convert("RGBA")
+        with FrameReader(self.path) as reader:
+            return reader.read(timestamp)
 
     def dumpAtachement(self, dossier: str):
         """
@@ -883,63 +835,65 @@ class Video:
         return copy
 
     
-    def choose_sub_track(self, langage: str = 'fre',
-                  forbidden_words: list[str] | None = None
-                  ) -> tuple[int, str]:
+    def find_sub_tracks(
+            self, langage: str = 'fre',
+            forbidden_words: list[str] | None = None,
+            strict: bool = False
+        ) -> list[SubTrackInfo]:
         """
-        Randomly selects the most suitable subtitle track for a given language.
+        Return the text subtitle tracks of a language, without the incomplete ones when possible.
 
-        The function filters available subtitle tracks based on language, codec type,
-        and optionally forbidden words in the title. Among valid candidates, it randomly 
-        chooses one, giving preference to tracks with higher FPS values (indicating more completeness).
+        A track is considered incomplete if its title contains a forbidden word ("Signs & Songs"...)
+        or if it is known to be nearly empty.
 
         Args:
             langage (str, optional): Target language code (e.g., `fre` for French). Defaults to `fre`.
             forbidden_words (list[str] | None, optional): Words to exclude from titles. Defaults to a preset list.
+            strict (bool, optional): If `True`, a track with a forbidden word is never returned. If `False`,
+                it is returned when there is nothing better. Defaults to `False`.
 
         Returns:
-            tuple[int | None, str | None]: The selected subtitle track's ID and title, 
-            or `(None, None)` if no suitable track is found.
+            list[SubTrackInfo]: The candidates, empty if there is none.
         """
-        def choisir_pondere(liste, alpha: float = 0.8):
-            """permet de choisir une piste au hasard mais le fps joue un role
-            """
-            # éviter les fps nuls
-            fps_list = [max(0.01, piste.get('fps', 0.01)) ** alpha for piste in liste]
-            total = sum(fps_list)
-            poids = [fps / total for fps in fps_list]
-            piste = random.choices(liste, weights=poids, k=1)[0]
-            return piste['id_sub'], piste['title']
-        
-        sous_titres = self.sous_titres
-        mots_interdis = ['canada', 'forced', 'basque', 'sings'] if forbidden_words is None else forbidden_words
-        bon_sous_titres = []
-        for piste in sous_titres:
-            if piste['langage'] == langage and piste['codec'] in ['ass', 'subrip']:
-                bon_sous_titres.append(piste)
+        mots_interdis = ['canada', 'forced', 'basque', 'signs', 's&s'] if forbidden_words is None else forbidden_words
+        pistes = [
+            piste for piste in self.sous_titres
+            if piste['langage'] == langage and piste['codec'] in ['ass', 'subrip']
+        ]
+        bons_titres = [
+            piste for piste in pistes
+            if not any(mot.lower() in piste.get('title', '').lower() for mot in mots_interdis)
+        ]
+        # un fps nul indique une piste avec très peu de subs (piste de DUB), ou un nombre de subs inconnu
+        completes = [piste for piste in bons_titres if piste.get('fps', 0)]
+        return completes or bons_titres or ([] if strict else pistes)
 
-        if len(bon_sous_titres) == 1:
-            return bon_sous_titres[0]['id_sub'], bon_sous_titres[0]['title']
+    def choose_sub_track(self, langage: str = 'fre',
+                  forbidden_words: list[str] | None = None,
+                  strict: bool = False
+                  ) -> tuple[int, str]:
+        """
+        Randomly selects the most suitable subtitle track for a given language.
 
-        encore_mieux = []
-        for piste in bon_sous_titres:
-            # On a trop de pistes francaises, il faut faire un tris
-            if (
-                piste.get('fps', 0) and  # supprime les pistes avec très peu de subs (piste de DUB)
-                not any(mot.lower() in piste.get('title', '').lower() for mot in mots_interdis)
-                # supprime les pistes francaises mais pas vraiment
-            ):
-                encore_mieux.append(piste)
+        Among the tracks returned by `find_sub_tracks`, it randomly chooses one, giving preference
+        to tracks with higher FPS values (indicating more completeness).
 
-        if len(encore_mieux) == 1:
-            # après filtrage on a qu'une seule piste donc on la renvoie
-            return encore_mieux[0]['id_sub'], encore_mieux[0]['title']
-        elif len(bon_sous_titres) != 0 and len(encore_mieux) == 0:
-            # On a supprimé toutes les pistes, il faut choisir au hasard
-            return choisir_pondere(bon_sous_titres)
-        elif len(encore_mieux) > 1:
-            # Malgré les filtrages on a plus de une piste, on choisis au hasard
-            return choisir_pondere(encore_mieux)
+        Args:
+            langage (str, optional): Target language code (e.g., `fre` for French). Defaults to `fre`.
+            forbidden_words (list[str] | None, optional): Words to exclude from titles. Defaults to a preset list.
+            strict (bool, optional): See `find_sub_tracks`. Defaults to `False`.
 
-        raise NoCorrectSubFound(f"Cant find a sub of language {langage} in {self.path}")
+        Returns:
+            tuple[int, str]: The selected subtitle track's ID and title.
+
+        Raises:
+            NoCorrectSubFound: If there is no suitable track.
+        """
+        pistes = self.find_sub_tracks(langage=langage, forbidden_words=forbidden_words, strict=strict)
+        if not pistes:
+            raise NoCorrectSubFound(f"Cant find a sub of language {langage} in {self.path}")
+        # éviter les fps nuls
+        poids = [max(0.01, piste.get('fps', 0.01)) ** 0.8 for piste in pistes]
+        piste = random.choices(pistes, weights=poids, k=1)[0]
+        return piste['id_sub'], piste['title']
 

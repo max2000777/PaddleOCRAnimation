@@ -1,23 +1,25 @@
 from pathlib import Path
 from ...video.Video import Video, NoCorrectSubFound, lineBreakError
+from ...video.frame_reader import FrameReader, can_opencv_decode
 import os
 import logging
-from tqdm.auto import tqdm
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from shutil import rmtree
 from datetime import timedelta, datetime
-from typing import cast, Literal
+from typing import Literal
 from .disturb import disturb_image, style_transform, disturb_text
+from .fonts import FONT_GROUP_WEIGHTS, get_font_files, get_fonts
 from ...video.sub.RendererClean import Context
 from ...video.sub.DocumentPlus import DocumentPlus
 from PIL import Image
 from ...video.classes import dataset_image, eventWithPilList, eventWithPil
 from .events_to_dataset import small_images_to_dataset, big_images_to_dataset
+from .languages import image_stem
 from ...video.utilis import split_ass_drawing
 from ass import line
-from typing import Iterable
+from typing import Iterable, Mapping
 import sys
 from collections import Counter
+from dataclasses import dataclass
 import threading
 import random
 from ...video.sub.box import Box
@@ -25,6 +27,22 @@ from copy import deepcopy
 import re
 
 logger = logging.getLogger(__name__)
+
+# Consecutive timings read by the same thread. Longer batches decode less, but share the work less evenly
+TIMINGS_PER_BATCH = 8
+
+@dataclass(frozen=True)
+class SelectedTrack:
+    """Subtitle track used to create the images of a video.
+
+    Attributes:
+        sub_id (int): ID of the track.
+        language (str): Language code of the track.
+        dominant_style (str): Style of most of its events.
+    """
+    sub_id: int
+    language: str
+    dominant_style: str
 
 def is_split_karaoke(
     events: Iterable[line.Dialogue],
@@ -175,6 +193,30 @@ def choose_annotation_path(
         return str(txt_dataset_test_text if has_text else txt_dataset_test_notext)
     return str(txt_dataset_train_text if has_text else txt_dataset_train_notext)
     
+def save_annotations(
+        images: Iterable[dataset_image],
+        annotation_paths: tuple[str, str, str, str],
+        save_format: Literal['PaddleOCR'] = 'PaddleOCR'
+) -> tuple[int, int]:
+    """Append the entries of some images to the annotation files.
+
+    Args:
+        images (Iterable[dataset_image]): Images already saved on disk.
+        annotation_paths (tuple[str, str, str, str]): Result of `get_annotation_txt_paths`.
+        save_format (Literal['PaddleOCR'], optional): Format of the entries. Defaults to 'PaddleOCR'.
+
+    Returns:
+        tuple[int, int]: The number of images with text and without text.
+    """
+    n_text_image, n_no_text_image = 0, 0
+    for image in images:
+        image.to_text(path=choose_annotation_path(image, *annotation_paths), format=save_format)
+        if image.event_list:
+            n_text_image += 1
+        else:
+            n_no_text_image += 1
+    return n_text_image, n_no_text_image
+
 def merge_duplicate_events(event_list: eventWithPilList) -> eventWithPilList:
     """Merge events when they have the same text and the earlier event contains the later one."""
 
@@ -272,7 +314,9 @@ def dataset_metadata_before(
         preferd_sub_language: str,
         save_format: str,
         multiline: bool,
-        padding: tuple | float
+        padding: tuple | float,
+        secondary_languages: Mapping[str, float] | None = None,
+        font_group_weights: Mapping[str, float] | None = None
 
     ) -> None:
     """metadata logging before processing
@@ -282,6 +326,9 @@ def dataset_metadata_before(
         f.write(f'Date: {datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")}\n')
         f.write(f'Main MKV path: {Path(main_mkv_path).as_posix()}\n')
         f.write(f'Sub language: {preferd_sub_language}\n')
+        for language, share in (secondary_languages or {}).items():
+            f.write(f'Secondary language: {language} ({share:.1%} wanted)\n')
+        f.write(f'Font groups: {dict(font_group_weights or FONT_GROUP_WEIGHTS)}\n')
         f.write(f'Padding: {padding}\n')
         f.write(f'Multiline: {multiline}\n')
         f.write(f'Save format: {save_format}\n')
@@ -292,7 +339,8 @@ def dataset_metadata_after(
         n_images_text: int,
         n_images_no_text: int,
         dataset_text_path: str,
-        start_time: datetime    
+        start_time: datetime,
+        languages: Mapping[str, int] | None = None
 ) -> None:
     """metadata logging after processing
     """
@@ -309,6 +357,8 @@ def dataset_metadata_after(
         f.write(f'Videos found: {n_video_found}\n')
         f.write(f'Processed: {n_video_found-n_video_skiped}\n')
         f.write(f'Images generated: {n_images_text+n_images_no_text} (text: {n_images_text}, no_text: {n_images_no_text})\n')
+        for language, n_images in sorted((languages or {}).items(), key=lambda item: -item[1]):
+            f.write(f'Images with {language} text: {n_images} ({n_images / n_images_text:.1%})\n')
         f.write(f'Output dataset: {Path(dataset_text_path).as_posix()}\n')
         f.write('========================================\n')
 
@@ -358,14 +408,16 @@ def redirect_c_stdout_to_logger(
 def choose_and_extract_sub(
         vid:Video, main_path: str,
         extracted_sub_path: str | Path |None = None,
-        preferd_sub_language: str = 'fre'
+        preferd_sub_language: str = 'fre',
+        strict: bool = False
     ) -> tuple[int, str]:
     """randomly select a subtitle track of the desired language.
     Track with higher fps have higher chance of getting selected.
+    See `Video.find_sub_tracks` for `strict`.
     """
 
     video_path= Path(vid.path)
-    selected_sub_id, selected_sub_name = vid.choose_sub_track(langage=preferd_sub_language)
+    selected_sub_id, selected_sub_name = vid.choose_sub_track(langage=preferd_sub_language, strict=strict)
     logger.debug(f'chose sub {selected_sub_name} with id {selected_sub_id} for {video_path.name}')
     extracted_sub_path = os.path.join(os.getcwd(),'extracted_subs') if extracted_sub_path is None else extracted_sub_path
     extracted_sub_path = os.path.join(
@@ -408,7 +460,7 @@ def select_timings(duration_sec:float, p:float=0.01, precision:float=0.1) -> lis
     return timings
 
 def timing_to_dataset(
-        timing_sec:float, vid:Video, selected_sub_id: int,
+        timing_sec:float, vid:Video, frame_reader: FrameReader, selected_sub_id: int,
         no_text_image_save_path: str | Path, 
         test_image_save_path: str | Path, test_no_text_image_save_path: str | Path,
         dataset_path: str | Path,
@@ -417,6 +469,8 @@ def timing_to_dataset(
         dominant_style: str = 'Default',
         use_transparency: bool = True,
         train_test_split: float | None = None,
+        language: str = 'fre',
+        font_group_weights: Mapping[str, float] | None = None,
     )-> list[dataset_image]:
     """
     Generates one or more dataset images for a specific video timestamp.
@@ -432,6 +486,7 @@ def timing_to_dataset(
     Args:
         timing_sec (float): Timestamp (in seconds) within the video.
         vid (Video): Video object containing subtitle and attachment data.
+        frame_reader (FrameReader): Reader of the same video, used for the background.
         selected_sub_id (int): ID of the subtitle track being processed.
         no_text_image_save_path (str | Path): Directory for frames without text.
         dataset_path (str | Path): Root dataset directory (used for relative paths).
@@ -440,6 +495,9 @@ def timing_to_dataset(
         padding (tuple, optional): TODO,
         dominant_style (str, optional): The default style of the document (most often the one used by most events)
         use_transparency (bool, optional): TODO
+        language (str, optional): Language of the track, which decides the words that can be added to
+            the text. It is written in the image names. Defaults to `fre`.
+        font_group_weights (Mapping[str, float] | None, optional): See `fonts.pick_font`.
 
     Returns:
         list[dataset_image]: A list of generated dataset images, including the
@@ -451,6 +509,7 @@ def timing_to_dataset(
           not meant for direct use.
     """
     vid_name = Path(vid.path).stem
+    stem = image_stem(vid_name, selected_sub_id, timing_sec, language)
     n_event_in_frame, event_section = vid.docs[selected_sub_id].nb_event_dans_frame(timedelta(seconds=timing_sec), returnEvents=True)
 
     # One box per letter would teach the det to split lines, and no box to ignore visible text:
@@ -466,12 +525,12 @@ def timing_to_dataset(
 
 
     
-    background = vid.extract_frame_as_pil(timing_sec)
+    background = frame_reader.read(timing_sec)
     if n_event_in_frame == 0:
         # there is no sub active in that timing, not much to do
         #TODO  : ajouter texte japonais non considéré comme texte ?
         background = disturb_image(img=background)
-        image_name = os.path.join(no_text_image_save_path,f'{vid_name}_s{selected_sub_id}_t{timing_sec}.png')
+        image_name = os.path.join(no_text_image_save_path, f'{stem}.png')
         background.save(image_name)
         return [
             dataset_image(
@@ -483,17 +542,22 @@ def timing_to_dataset(
     
     ctx = Context()
     ctx.fonts_dir = str(vid.attachement_path).encode('utf-8')
-    r = ctx.make_renderer()
-    r.set_fonts(fontconfig_config="\0")
-    r.set_all_sizes(background.size)
     text_list = []
     if n_event_in_frame == 1 and event_section[0].style == dominant_style:
         for i, style in enumerate(vid.docs[selected_sub_id].styles):
             if style.name == dominant_style:
-                vid.docs[selected_sub_id].styles[i] = style_transform(style=style)
-        vid.docs[selected_sub_id].events = disturb_text(event_list=vid.docs[selected_sub_id].events, timestamp=timing_sec)
+                new_style = style_transform(style=style, font_group_weights=font_group_weights)
+                vid.docs[selected_sub_id].styles[i] = new_style
+                for font_path in get_font_files(new_style.fontname):
+                    ctx.add_font(font_path)
+        vid.docs[selected_sub_id].events = disturb_text(event_list=vid.docs[selected_sub_id].events, timestamp=timing_sec, language=language)
         text_list += [event.text for event in vid.docs[selected_sub_id].events]
-    
+
+    # after the fonts were added: set_fonts is what makes libass read them
+    r = ctx.make_renderer()
+    r.set_fonts(fontconfig_config="\0")
+    r.set_all_sizes(background.size)
+
     events_with_pil = vid.get_subtitle_boxes(timestamp=timing_sec, renderer=r, context=ctx, 
                                              piste=selected_sub_id, multiline = multiline, padding=padding,
                                              use_transparency=use_transparency)
@@ -510,20 +574,20 @@ def timing_to_dataset(
     return_dataset_image_list = small_images_to_dataset(
         events_with_pil=events_with_pil, image_save_path=str(image_save_path),
         vid_name=vid_name, sub_id=selected_sub_id, timestamp=timing_sec,
-        is_test=is_test,
+        is_test=is_test, language=language,
         p= 0.6 if (len(n_words) ==1 and 1 in n_words) else 0.3 # the model has a hard time detecting lonely word
     )
 
     background, events_with_pil = disturb_image(background, events_with_pil) # disturb image after composite to try to disturb subs too
 
     # crop can remove all events in the frame
-    image_name = os.path.join(image_save_path if len(events_with_pil)>0 else no_text_image_save_path,f'{vid_name}_s{selected_sub_id}_t{timing_sec}.png')
+    image_name = os.path.join(image_save_path if len(events_with_pil)>0 else no_text_image_save_path, f'{stem}.png')
     background.save(image_name)
 
     return_dataset_image_list += big_images_to_dataset(
         events_with_pil=events_with_pil, dataset_path=str(dataset_path), image_save_path= str(image_save_path),
         vid_name= vid_name, sub_id=selected_sub_id, timestamp= timing_sec,
-        is_test=is_test
+        is_test=is_test, language=language
     )
     return_dataset_image_list += [
         dataset_image(
@@ -533,35 +597,49 @@ def timing_to_dataset(
     )]
     return return_dataset_image_list
 
-def after_video_to_dataset_cleanup(
-        vid: Video,
-        attachement_path: str
-) -> None:
-    """detete vid attachement folder if empty and all the folders 
-    between vid attachement folder and root attachement folder
+def timings_to_dataset(
+        timings: list[tuple[float, SelectedTrack]], vid: Video, use_opencv: bool = True, **kwargs
+    ) -> list[dataset_image]:
+    """Generate the dataset images of several timestamps of a video with a single `FrameReader`.
+
+    A timestamp that fails is logged and skipped, the others are still processed.
+
+    Args:
+        timings (list[tuple[float, SelectedTrack]]): Timestamps in seconds, in ascending order, with
+            the subtitle track to use for each one.
+        vid (Video): Video object containing subtitle and attachment data. Not modified.
+        use_opencv (bool, optional): See `FrameReader`. Defaults to True.
+        **kwargs: Other arguments of `timing_to_dataset`.
+
+    Returns:
+        list[dataset_image]: The images of all the timestamps.
     """
-    vid.attachement_path = cast(str, vid.attachement_path) # remove pylance error
-    if not os.listdir(vid.attachement_path) and os.path.isdir(vid.attachement_path):
-        # no attachements were extracted, no need to leave a empty folder
-        rmtree(vid.attachement_path)
+    vid_name = Path(vid.path).stem
+    images = []
+    with FrameReader(vid.path, use_opencv=use_opencv) as frame_reader:
+        for timing, track in timings:
+            try:
+                images += timing_to_dataset(
+                    timing_sec=timing,
+                    vid=vid.copy(timing=timing, doc_id=track.sub_id),
+                    frame_reader=frame_reader,
+                    selected_sub_id=track.sub_id,
+                    dominant_style=track.dominant_style,
+                    language=track.language,
+                    **kwargs
+                )
+            except lineBreakError as e:
+                logger.error(f'{vid_name} : {e}')
+            except Exception as e:
+                logger.error(f'{vid_name}, {timing} : Error during image generation {e}')
+    return images
 
-    root_dir = os.path.abspath(attachement_path)
-    current_dir = os.path.abspath(vid.attachement_path)
-
-    while os.path.abspath(current_dir).startswith(root_dir):
-        if (
-            os.path.isdir(current_dir) and not os.listdir(current_dir)
-            and not os.path.abspath(current_dir) == root_dir
-        ):
-            rmtree(current_dir)
-        else:
-            break
-
-        if os.path.abspath(current_dir)==root_dir:
-            break
-
-        current_dir = os.path.abspath(current_dir)
-    
+def remove_empty_dirs(root: str | Path) -> None:
+    """Delete the empty directories inside a directory, which is itself kept."""
+    # bottom-up, so that a directory containing only empty directories is deleted too
+    for directory, _, _ in os.walk(root, topdown=False):
+        if directory != str(root) and not os.listdir(directory):
+            os.rmdir(directory)
 
 def video_to_dataset(
         video_path: Path, root_mkv_path: str,
@@ -572,16 +650,17 @@ def video_to_dataset(
         test_image_save_path:str|Path,
         test_no_text_image_save_path:str|Path,
         dataset_path: str | Path,
-        save_format: Literal['PaddleOCR'] = 'PaddleOCR',
         preferd_sub_language: str = 'fre', p_timing: float = 0.005,
         padding: tuple[int, int, int, int] | tuple[float, float, float, float] | float = (0.01, 0.1, 0.01, 0.1),
         multiline: bool = False,
         use_transparency: bool = True,
         train_test_split: float | None = None,
-        split_text_nontext_datasets_txt: bool = False
-) -> tuple[int, int]:
+        n_threads: int | None = None,
+        secondary_languages: Mapping[str, float] | None = None,
+        font_group_weights: Mapping[str, float] | None = None
+) -> list[dataset_image]:
     """
-    Extracts subtitle-based training data from an MKV video and saves it as a dataset.
+    Extracts subtitle-based training data from an MKV video and saves its images.
 
     This function processes a single `.mkv` video by:
       1. Selecting and extracting the most suitable subtitle track (e.g., French).
@@ -589,8 +668,8 @@ def video_to_dataset(
       3. Sampling multiple time positions ("timings") across the video duration.
       4. Rendering screenshots at each timing — with and without subtitles — using `cv2` for
          background frames and `libass` for subtitle rendering.
-      5. For each generated image, the subtitle text and bounding boxes are saved as dataset
-         entries, following the `PaddleOCR` text recognition format.
+      5. Returning the subtitle text and bounding boxes of each image, to be written with
+         `save_annotations`.
 
     This is typically used to generate OCR training data where subtitles serve as labeled text
     over video frames.
@@ -609,11 +688,7 @@ def video_to_dataset(
         no_text_image_save_path (str | Path):
             Root path for images rendered **without subtitles** (clean background).
         dataset_path (str | Path):
-            Directory containing the dataset output. This directory will include
-            `dataset.txt` (containing OCR annotations) and possibly subfolders for images/attachments.
-        save_format (Literal['PaddleOCR'], optional):
-            The format used for dataset text entries.
-            Defaults to `'PaddleOCR'`. Each image line follows the PaddleOCR dataset format.
+            Directory containing the dataset output.
         preferd_sub_language (str, optional):
             Preferred subtitle language code (e.g., `'fre'` for French, `'eng'` for English).
             Defaults to `'fre'`.
@@ -628,6 +703,13 @@ def video_to_dataset(
             will contain maximum one line. Default to `False`.
         use_transparency (bool, optional):
             TODO
+        n_threads (int | None, optional):
+            Number of frames processed at the same time. Defaults to the number of CPU threads.
+        secondary_languages (Mapping[str, float] | None, optional):
+            Probability of using each other language instead of the preferred one, at each timing.
+            A language without a complete track is ignored. Defaults to None.
+        font_group_weights (Mapping[str, float] | None, optional):
+            See `create_ocr_dataset`. Defaults to None.
 
     Raises:
         FileNotFoundError:
@@ -640,14 +722,12 @@ def video_to_dataset(
 
     Side Effects:
         - Creates multiple image files in `image_save_path` and `no_text_image_save_path`.
-        - Creates or appends to a text dataset file at `{dataset_path}/dataset.txt`.
         - Extracts subtitle and attachment files into `extracted_sub_path` and `attachement_path`.
         - Uses multithreading (via ThreadPoolExecutor) to parallelize frame extraction.
 
     Notes:
-        - Each timing is processed concurrently in a separate thread.
-        - Writing to `dataset.txt` is performed as results are gathered.
-        - The function returns `None`, but logs detailed progress and errors using `logger`.
+        - Batches of consecutive timings are processed concurrently, see `timings_to_dataset`.
+        - The function logs detailed progress and errors using `logger`.
 
     Example:
         >>> video_to_dataset(
@@ -662,7 +742,7 @@ def video_to_dataset(
         ... )
 
     Returns:
-        tuple[int, int]: The number of images created, (images with text, images without text)
+        list[dataset_image]: The images created, empty if the video is skipped.
     """
     logger.debug(f'starting {os.path.basename(video_path)}')
     if not video_path.exists():
@@ -673,14 +753,14 @@ def video_to_dataset(
         vid = Video.make_video(video_path)
     except RuntimeError:
         logger.error(f"Error opening video {os.path.basename(video_path)}, this video will be skipped.")
-        return 0, 0
+        return []
     try:
         selected_sub_id, selected_sub_name =choose_and_extract_sub(vid=vid, main_path=root_mkv_path,
                             extracted_sub_path=extracted_sub_path, 
                             preferd_sub_language=preferd_sub_language)
     except NoCorrectSubFound:
         logger.warning(f'Cannot find a good sub track for {os.path.dirname(video_path)}, this video will be skiped')
-        return 0, 0
+        return []
     
     dump_attachement(vid=vid, main_path=root_mkv_path, attachement_path=attachement_path)
 
@@ -689,66 +769,54 @@ def video_to_dataset(
         p=p_timing
     )
 
-    txt_dataset_train_text, txt_dataset_test_text, txt_dataset_train_notext, txt_dataset_test_notext = get_annotation_txt_paths(
-        train_test_split=train_test_split, image_save_path=image_save_path,
-        no_text_image_save_path=no_text_image_save_path, test_image_save_path=test_image_save_path,
-        test_no_text_image_save_path=test_no_text_image_save_path, split_text_nontext_datasets_txt=split_text_nontext_datasets_txt
-    )
-
-    executor = ThreadPoolExecutor(max_workers=50)
-
-    dom_style = find_dominant_style(vid.docs[selected_sub_id])
-    
-    retults = [
-        executor.submit(
-            timing_to_dataset,
-            timing_sec = timing,
-            vid = vid.copy(timing=timing, doc_id=selected_sub_id),
-            selected_sub_id= selected_sub_id,
-            image_save_path= image_save_path,
-            no_text_image_save_path=no_text_image_save_path,
-            dataset_path = dataset_path,
-            multiline=multiline,
-            padding=padding,
-            dominant_style=dom_style,
-            use_transparency=use_transparency,
-            test_image_save_path=test_image_save_path,
-            test_no_text_image_save_path=test_no_text_image_save_path,
-            train_test_split=train_test_split,
-        ) for timing in timings]
-    
-    n_text_image, n_no_text_image = 0, 0
-    for t in tqdm(as_completed(retults), total= len(timings), desc=os.path.basename(video_path), leave=False):
+    main_track = SelectedTrack(selected_sub_id, preferd_sub_language, find_dominant_style(vid.docs[selected_sub_id]))
+    tracks, weights = [], []
+    for language, probability in (secondary_languages or {}).items():
         try:
-            timing_results= t.result()
-            for image in timing_results:
-                dataset_file = choose_annotation_path(
-                    image=image, txt_dataset_train_text=txt_dataset_train_text, 
-                    txt_dataset_test_text=txt_dataset_test_text, txt_dataset_train_notext=txt_dataset_train_notext, 
-                    txt_dataset_test_notext=txt_dataset_test_notext
-                )
-                image.to_text(path=dataset_file, format= save_format)
-                if image.event_list:
-                    n_text_image += 1
-                else:
-                    n_no_text_image += 1
-                del image
-            del timing_results
-        except lineBreakError as l:
-            logger.error(f'{Path(video_path).stem} : {l}')
+            sub_id, _ = choose_and_extract_sub(vid=vid, main_path=root_mkv_path,
+                                               extracted_sub_path=extracted_sub_path,
+                                               preferd_sub_language=language, strict=True)
+            track = SelectedTrack(sub_id, language, find_dominant_style(vid.docs[sub_id]))
         except Exception as e:
-            logger.error(f'{Path(video_path).stem} : Error during result opening {e}')
-            # raise
+            # the video is still useful with its main track
+            logger.warning(f'{video_path.name} : no usable {language} track, {preferd_sub_language} used instead ({e})')
+            continue
+        tracks.append(track)
+        weights.append(probability)
+    tracks.append(main_track)
+    weights.append(max(0.0, 1 - sum(weights)))
+    timings = list(zip(timings, random.choices(tracks, weights=weights, k=len(timings))))
 
-    
-    after_video_to_dataset_cleanup(
-        vid=vid,
-        attachement_path=str(attachement_path)
-    )
+    use_opencv = can_opencv_decode(vid.path)
+    # The cache does not prevent the threads below from all computing it at the same time, which is very slow
+    get_fonts()
+    batches = [timings[i:i + TIMINGS_PER_BATCH] for i in range(0, len(timings), TIMINGS_PER_BATCH)]
 
-    logger.debug(f"Finished video {video_path}, {n_text_image} images with text and {n_no_text_image} without.")
-    return n_text_image, n_no_text_image
+    images = []
+    with ThreadPoolExecutor(max_workers=n_threads or os.cpu_count()) as executor:
+        futures = [
+            executor.submit(
+                timings_to_dataset,
+                timings=batch,
+                vid=vid,
+                use_opencv=use_opencv,
+                image_save_path=image_save_path,
+                no_text_image_save_path=no_text_image_save_path,
+                dataset_path=dataset_path,
+                multiline=multiline,
+                padding=padding,
+                use_transparency=use_transparency,
+                font_group_weights=font_group_weights,
+                test_image_save_path=test_image_save_path,
+                test_no_text_image_save_path=test_no_text_image_save_path,
+                train_test_split=train_test_split,
+            ) for batch in batches
+        ]
+        for future in as_completed(futures):
+            try:
+                images += future.result()
+            except Exception as e:
+                logger.error(f'{Path(video_path).stem} : Error during result opening {e}')
 
-
-
-    
+    logger.debug(f"Finished video {video_path}, {len(images)} images.")
+    return images

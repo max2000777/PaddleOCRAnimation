@@ -5,6 +5,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from video_capture_proxy import VideoCaptureProxy
+
 vid_path = Path(__file__).parent.parent /'examples'/'data'/'testVidExtrait.mkv'
 temp_folder_path = Path(__file__).parent /'tmp'
 
@@ -183,9 +185,9 @@ def test_extract_frame_falls_back_to_ffmpeg(monkeypatch):
     vid = Video.make_video(vid_path)
     expected = vid.extract_frame_as_pil(26).convert("RGB")
 
-    class UnreadableVideo(cv2.VideoCapture):
-        def read(self):
-            return False, None
+    class UnreadableVideo(VideoCaptureProxy):
+        def grab(self):
+            return False
 
     monkeypatch.setattr(cv2, "VideoCapture", UnreadableVideo)
     image = vid.extract_frame_as_pil(26)

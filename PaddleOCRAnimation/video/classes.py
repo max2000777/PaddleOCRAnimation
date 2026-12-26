@@ -236,7 +236,7 @@ class eventWithPil:
         newevents = []
         for event in self.events:
             event.Boxes.add_padding(padding=padding, image_size=new_image.size)
-            if event.baseline_Boxes is not None:
+            if event.baseline_Boxes is not None and event.baseline_Boxes is not event.Boxes:
                 event.baseline_Boxes.add_padding(padding=padding, image_size=new_image.size)
             if event.Boxes.full_box != [[0, 0], [0, 0], [0, 0], [0, 0]]:
                 newevents.append(event)

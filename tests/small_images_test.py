@@ -54,7 +54,7 @@ def test_small_images_skip_unreadable_text(tmp_path, monkeypatch):
     monkeypatch.setattr(events_to_dataset, "disturb_eventWithPil", lambda event, **kwargs: event)
     events = eventWithPilList([make_event((0, 0, 0, 255)), make_event((255, 255, 255, 255))])
     images = small_images_to_dataset(
-        events, image_save_path=str(tmp_path), vid_name="vid", sub_id=0, timestamp=1.0, p=1
+        events, image_save_path=str(tmp_path), vid_name="vid", sub_id=0, timestamp=1.0, p=1, p_isolated_colors=0
     )
     assert [path.name for path in tmp_path.iterdir()] == ["vid_s0_t1.0_e1.png"]
     assert len(images) == 1

@@ -181,7 +181,8 @@ Même config que `01_leger`, plus `TightCropCollator`.
   ne posent problème sur l'extrait testé, seulement les deux ensemble. Au moins 4 petites lignes dans une image
   n'arrivaient que dans 0,1 % des exemples d'entraînement.
 - **Solution :** `detDataset.to_mosaic_dataset` (notebook 01), 3 000 mosaïques pour le train et 300 pour le test. Deux
-  essais de 250 itérations depuis l'epoch 3, identiques à part 15 % de mosaïques (faites avec un prototype de la fonction) :
+  essais de 250 itérations depuis l'epoch 3, identiques à part 15 % de mosaïques (faites avec un prototype de la
+  fonction) :
 
   | | officiel | epoch 3 | sans | avec |
   |---|---|---|---|---|
@@ -189,8 +190,7 @@ Même config que `01_leger`, plus `TightCropCollator`.
   | rappel sur les mosaïques de test, à 960 px | 95,2 % | 80,5 % | 84,2 % | 96,2 % |
   | images sans texte avec au moins une boîte, 720 px | 30,0 % | 2,8 % | 3,0 % | 6,0 % |
 
-  À confirmer sur un run complet (`03_mosaiques`). S'il y a trop de fausses boîtes, baisser la part de `mosaics.txt` dans
-  `ratio_list`.
+  Confirmé sur un run complet (`03_mosaiques`, ci-dessous).
 - **Autre solution, non retenue :** `resize_long: 1500` et `limit_type: max` dans l'`inference.yml` exporté donne aussi 0
   raté, mais il faut y penser à chaque export.
 - **À évaluer à part**, à 960 px, en regardant surtout le rappel. Le bloc `Eval` n'a qu'un réglage de taille, et il est
@@ -198,6 +198,37 @@ Même config que `01_leger`, plus `TightCropCollator`.
   `Eval.dataset.label_file_list=[<.../test/det_images/mosaics.txt>]` et la liste `Eval.dataset.transforms` **entière**,
   avec `DetResizeForTest: {limit_side_len: 960, limit_type: max}` (un seul élément d'une liste ne peut pas être modifié).
 - `mosaics.txt` ne doit pas s'appeler `detImages_*.txt` : les notebooks en tireraient des crops rec en double.
+
+### Troisième fine-tune du det v6 (`03_mosaiques`, 24 décembre 2026) : modèle retenu
+
+Même config que `02_recadrage_serre`, plus les 3 000 mosaïques. **Performances très satisfaisantes : on arrête là pour la
+détection**, sauf nouveau problème trouvé à l'usage. La suite est la reconnaissance.
+
+- **Modèle à utiliser :** `03_mosaiques/export_epoch_3/PP-OCRv6_small_det` (epoch 3, déjà exporté).
+- **Vrai VideOCR**, 9 extraits de 9 séries (8 absentes du train), 374 sous-titres, avec le rec officiel :
+
+  | | officiel | run 2, epoch 3 | run 3, epoch 3 |
+  |---|---|---|---|
+  | sous-titres ratés | 8 | 43 | 8 |
+  | CER des sous-titres trouvés | 1,8 % | 0,9 % | 0,9 % |
+  | lignes en trop | 23 | 28 | 6 |
+
+- **Les 8 ratés ne viennent pas du modèle.** Un est un panneau compté à tort. Les 7 autres sont des textes courts que
+  VideOCR saute, car il juge l'image trop semblable à la précédente : `--ssim_threshold 98` (94 par défaut) les
+  récupère tous.
+- **Encore une fois, le meilleur hmean n'est pas le meilleur modèle :**
+
+  | | best_accuracy | epoch 1 | epoch 2 | epoch 3 |
+  |---|---|---|---|---|
+  | hmean de l'éval | 0,957 | 0,926 | 0,941 | 0,952 |
+  | rappel sur les mosaïques de test, à 960 px | 95,5 % | 96,7 % | 97,5 % | 97,2 % |
+  | CER, bas de l'image à 720 px | 2,7 % | 2,6 % | 2,4 % | 2,4 % |
+  | images sans texte avec au moins une boîte, 720 px | 3,1 % | 4,1 % | 2,9 % | 1,7 % |
+
+- **Vrais VobSub :** aucune image sans boîte sur 3 967 (officiel : 6).
+- **Ce qui reste à gagner est dans la reconnaissance :** avec les boîtes GT, le rec officiel fait déjà 2,3 % d'erreurs
+  (CER) sur le bas de l'image, contre 2,4 % avec ce det. Exemples dans `examples/data/images` : « déclarez-moi comme » lu
+  « déclarez-moilcomme » (6), « Et ? » lu « Et? » (21), « ... » lu « .. » (2).
 
 ### Création du dataset
 
@@ -223,7 +254,18 @@ Même config que `01_leger`, plus `TightCropCollator`.
   PIL). PaddleOCR convertit lui-même en BGR à la lecture : les fichiers doivent garder leurs vraies couleurs. Les crops
   générés avant sont à refaire.
 - S'il y a plusieurs pistes françaises, le choix est **aléatoire** : deux essais du même MKV peuvent différer.
-- L'OpenCV installé (4.10) ne lit pas l'AV1 (10 MKV sur 98) : `extract_frame_as_pil` passe alors par ffmpeg. School Days
+- **Temps de génération :** surtout du décodage vidéo (environ 80 % du CPU en HEVC et H.264), car chaque image oblige à
+  repartir de l'image clé précédente. `FrameReader` décode une seule fois le passage commun à des instants proches, avec
+  un thread par vidéo ouverte. Le reste est limité par le GIL de Python, d'où un processus par épisode
+  (`parallel_videos`). Mesuré avec `p_timing=0.02` sur 4 épisodes : 132 s au départ, 103 s avec `FrameReader`, 85 s avec 4
+  épisodes à la fois (4,7 Go de RAM au pic). Sur 8 épisodes, 6 à la fois ne va pas plus vite que 4.
+- Chaque épisode a son propre processus : si libass plante, seul cet épisode est perdu. Il est signalé à la fin, et ses
+  images déjà écrites restent sur le disque sans étiquette.
+- **Corrigé :** OpenCV se positionne en comptant les images, ce qui est faux quand la cadence varie (jusqu'à 0,86 s
+  d'écart sur Sayonara Zetsubou Sensei). `FrameReader` suit l'horodatage. Seul le décor était décalé, pas les étiquettes.
+- Ne pas créer de sous-classe de `cv2.VideoCapture`, même dans un test : Python plante au hasard plus tard. Utiliser
+  `tests/video_capture_proxy.py`.
+- L'OpenCV installé (4.10) ne lit pas l'AV1 (10 MKV sur 98) : `FrameReader` passe alors par ffmpeg. School Days
   reste ignoré, ses pistes françaises étant des images. Les couleurs diffèrent un peu entre les deux : OpenCV utilise la
   matrice BT.601 même pour une vidéo BT.709.
 - Étiquettes nettoyées à l'écriture (`clean_label_text`) : `\h` et les espaces spéciaux deviennent un espace normal, et
@@ -238,8 +280,10 @@ Même config que `01_leger`, plus `TightCropCollator`.
 
 - libass remplace une police absente ou incomplète sans erreur, souvent par Noto Sans. Pour le voir : lignes
   `fontselect` du log, avec `ass_log_level='INFO'`.
-- Les polices d'un MKV ne servent qu'à cet épisode. Les copier dans `~/.local/share/fonts` les rend disponibles au
-  tirage aléatoire.
+- Les polices d'un MKV ne servent qu'à cet épisode. Celles du tirage aléatoire viennent du dépôt
+  (`PaddleOCRAnimation/libs/fonts`), et non plus du système.
+- Une police sans « € » est acceptée (libass le dessine avec une autre police). Une police qui dessine le même faux glyphe
+  pour tous les accents est refusée, comme « Expletive Deleted » : l'image ne correspondrait pas à l'étiquette.
 
 ## Premiers tests de PP-OCRv6 non fine-tuné (23 décembre 2026)
 
@@ -252,3 +296,176 @@ the Stars, hardsub) et quelques VobSub. À confirmer sur d'autres animes.
 - **Rare :** de la ponctuation sort de la boîte, surtout quand le fond la sépare par hasard totalement de la phrase.
 - **Moins bien qu'en v5 :** tout le japonais est détecté et lu. En v5, il était éliminé par son score bas.
 - **Vu une fois :** « Et? » lu à la place de « Et ? », alors que l'espace est clairement visible à l'image.
+
+## Langue secondaire dans le dataset (26 décembre 2026)
+
+- **Problème :** le rec `02_polices`, utilisé dans Subtitle Edit sur un DVD anglais (Yugo, 3 626 images), lit `l` à la
+  place de `I` 151 fois, contre 7 pour le rec officiel. Il écrit aussi « ? ! » pour « ?! » et oublie des espaces après
+  la ponctuation.
+  - Le train contenait 149 fois « l' » et jamais « I' ». `01_leger` fait la même erreur (148) : les polices aléatoires
+    n'en sont pas la cause.
+  - Le test ne contenait aucun « I' », donc le score ne montrait rien.
+- **Solution :** `secondary_languages={'eng': 0.15}`. La part de 15 % est un point de départ. Elle corrige bien les « I »
+  (`03_anglais_isolation`, ci-dessous).
+  - La langue est tirée à chaque instant. Les vidéos avec une piste anglaise complète compensent les autres : ici 43 MKV
+    sur 89 au train et 4 sur 12 au test (Nichijou), avec 31 % et 40 % d'anglais.
+  - Une vidéo sans piste dans la langue principale est toujours ignorée, même si elle a une piste anglaise.
+  - Le nombre total d'images ne change pas : pour garder autant de français, augmenter `p_timing` (diviser par 0,85).
+- **Corrigé :** le filtre des pistes incomplètes cherchait « sings » au lieu de « signs ». Les pistes « Signs & Songs »
+  pouvaient donc être choisies.
+- **À lire à l'éval :** le tableau par langue du notebook 02. Une baisse sur le français seul doit faire réduire la part
+  d'anglais.
+
+## Isolation des couleurs des VobSub (26 décembre 2026)
+
+- **Vérifié dans Subtitle Edit** (branche principale, commit 68f7a00, même algorithme qu'en 5.5.0) : la conversion par lot
+  garde la couleur qui touche le moins le fond transparent, et non la plus fréquente comme le dit l'infobulle. Le reste
+  devient blanc.
+- **Reproduit dans le dataset** pour une petite image sur quatre (`p_isolated_colors=0.25`), et pour les vrais VobSub. Part
+  choisie sans mesure. Premier résultat : `03_anglais_isolation`, ci-dessous.
+  - Sur les 3 626 images du DVD de Yugo, les pixels gardés sont les mêmes que ceux d'une autre réécriture de
+    l'algorithme. Le code C# lui-même n'a pas été exécuté.
+  - Le rendu libass a des dizaines de nuances : il est d'abord mis à la taille d'un DVD, puis réduit à 3 couleurs visibles.
+  - Les lignes gardent au moins 20 px de haut. Sans cela, les petits panneaux devenaient illisibles.
+- **Une image dont une partie du texte disparaîtrait n'est pas isolée** (29 sur 3 626 pour Yugo, un panneau blanc avec un
+  dialogue jaune) : l'étiquette serait fausse. L'entraînement ne peut donc pas corriger ces pertes dans Subtitle Edit : il
+  faut y décocher l'option.
+- Rec seul sur 97 lignes isolées, tirées de séries du train : 23 % de lignes fausses pour l'officiel, 12 % pour `02_polices`.
+
+## Deux épisodes de Yugo comme vrais VobSub (26 décembre 2026)
+
+- **Ajoutés au train** dans `01_create_dataset.ipynb` (`VOBSUBS`) : épisodes 1 et 11 du DVD anglais, un par histoire et parmi
+  les plus riches en « I ». Fichiers dans `examples/data/subs/`.
+- Les SRT viennent de l'OCR de Subtitle Edit, puis ont été **comparés à chacune des 617 images** : 42 sous-titres corrigés
+  (`l` à la place de `I`, espaces, points de suspension, lignes perdues par l'isolation). Les fautes du DVD sont gardées.
+- Résultat : 617 images et 864 lignes pour le det, mais seulement 257 lignes d'au plus 23 caractères pour le rec. Sur les
+  134 lignes avec un « I » isolé, 18 seulement passent cette limite (13 dans le reste du train).
+- Yugo ne peut plus servir de test indépendant : les autres épisodes ont la même police.
+- **Bug corrigé :** `adjust_box_to_baseline` rend parfois la boîte reçue, et `vobsubpng_to_eventWithPilList` la décalait alors
+  deux fois. La génération depuis les MKV en fait déjà une copie : les datasets existants ne sont pas touchés.
+
+## Troisième fine-tune du rec v6 (`03_anglais_isolation`, 26 décembre 2026)
+
+Même config que `02_polices`, sur le dataset régénéré : 15 % d'anglais, crops isolés et deux épisodes de Yugo. Epoch 15.
+
+- **Ne pas comparer les courbes W&B des deux runs :** le test a changé, et il est plus dur. Mesuré sur le nouveau test :
+
+  | lignes exactes | officiel | `02_polices`, epoch 9 | `03`, epoch 15 |
+  |---|---|---|---|
+  | total (1 368) | 68,7 % | 90,1 % | 91,0 % |
+  | français (1 154) | 66,7 % | 91,2 % | 91,9 % |
+  | anglais (214) | 79,4 % | 83,6 % | 86,0 % |
+  | isolées (83) | 71,1 % | 77,1 % | 81,9 % |
+
+  L'écart total entre `02` et `03` (39 lignes gagnées, 26 perdues) peut être du hasard.
+- **Vrais VobSub**, lignes découpées par le det `04_polices_endings` :
+
+  | | officiel | `02_polices`, epoch 9 | `03`, epoch 15 |
+  |---|---|---|---|
+  | Yugo, épisodes 2, 6 et 10 : `l` à la place de `I`, en couleur (950 lignes) | 2 | 31 | 1 |
+  | idem, isolé (946 lignes) | 5 | 27 | 3 |
+  | Excel Saga et A1, en français : lignes fausses (1 136) | 41 | 12 | 21 |
+
+  - Yugo a la même police qu'au train : à confirmer sur un autre DVD anglais.
+  - Pour le français, seules les lignes où les modèles divergent ont été vérifiées. Une erreur commune à tous n'est donc
+    pas comptée. Chaque ligne y est deux fois, en couleur et isolée.
+- **À utiliser en attendant :** `03`, epoch 15 pour un DVD anglais, `02_polices`, epoch 9 pour un DVD français.
+
+### Même config, autre graine (`04_graine_2`, `Global.seed=2`) : la baisse en français se reproduit
+
+- Lignes fausses sur les 1 136 lignes de DVD français, par epoch :
+
+  | | 3 | 6 | 9 | 12 | 15 |
+  |---|---|---|---|---|---|
+  | `01_leger` | | | 38 | 16 | 22 |
+  | `02_polices` | 21 | 20 | 12 | 13 | 19 |
+  | `03_anglais_isolation` | | 35 | 23 | 34 | 21 |
+  | `04_graine_2` | | 24 | 31 | 23 | 28 |
+
+  Une seule epoch ne suffit pas pour comparer deux runs. Le nouveau dataset est le premier suspect, sans certitude : il n'y a
+  qu'un run avec l'ancien, qui n'existe plus.
+- Les « I » restent corrigés (Yugo : 0 erreur en couleur, 1 en isolé). Test : 89,8 % à l'epoch 15, moins bien que `03`.
+- Les lettres doubles avalées (« letres ») touchaient surtout le `03` (3 à 10 lignes par epoch, contre 0 à 2 ailleurs).
+  Les « ... » lus « .. » touchent **tous** les runs.
+- **Les points se perdent surtout sur les lignes de plus de 23 caractères**, absentes du train du rec. Lignes avec « ... »
+  des DVD où des points sont perdus, epochs 9 (`02`) et 15 (`03`, `04`) :
+
+  | | officiel | `02` | `03` | `04` |
+  |---|---|---|---|---|
+  | 23 caractères au plus (88) | 1 | 1 | 1 | 2 |
+  | plus de 23 (65) | 6 | 5 | 8 | 18 |
+
+- Cette piste de la longueur est trompeuse : la cause est la marge à droite (ci-dessous).
+
+### « ... » lus « .. » : il manque de la marge à droite (26 décembre 2026)
+
+- **Mécanisme :** le rec découpe l'image en pas de 8 px (à 48 px de haut) et ne lit qu'un caractère par pas. Deux caractères
+  identiques demandent un pas vide entre eux, donc « ... » demande 5 pas, soit 40 px. Dans les VobSub, les points sont à 9 px
+  l'un de l'autre et la boîte s'arrête 12 px après le dernier : la place manque.
+- **Pourquoi surtout les lignes longues :** une ligne courte est complétée par du noir jusqu'à 320 px, ce qui donne la place.
+- **Mesuré** sur les lignes de plus de 23 caractères qui finissent par « ... » (fins mal comptées) :
+
+  | | officiel | `02`, epoch 9 | `03`, epoch 15 | `04`, epoch 15 |
+  |---|---|---|---|---|
+  | DVD français (61), telles quelles | 5 | 5 | 7 | 14 |
+  | idem, 16 px de noir ajoutés à droite | 1 | 0 | 0 | 0 |
+  | idem, 64 px de fond ajoutés à gauche | 8 | 7 | 8 | 13 |
+  | test (83), telles quelles | 27 | 16 | 13 | 20 |
+  | idem, 16 px de noir ajoutés à droite | 5 | 0 | 1 | 1 |
+
+  Le modèle officiel a donc le même défaut. Étirer l'image de 25 % le corrige aussi, la serrer de 15 % l'aggrave.
+- **4 à 8 px suffisent** (8 à 17 % de la hauteur du crop) : sur les 1 136 lignes de DVD, `03` passe de 22 à 15 lignes fausses et
+  `04` de 24 à 10, sans dégrader nettement les autres lignes. Avec 320 px de noir, les erreurs reviennent.
+- **Ce n'est la faute ni du det ni du rec fine-tunés :** la limite est dans l'architecture du rec, et le det décide de la
+  place. Fins en « ... » mal lues sur 141, DVD français, selon le couple :
+
+  | rec | det officiel | det `03_mosaiques` | det `04_polices_endings` |
+  |---|---|---|---|
+  | officiel | 26 | 10 | 8 |
+  | `02`, epoch 9 | 26 | 9 | 6 |
+  | `03`, epoch 15 | 32 | 16 | 10 |
+  | `04`, epoch 15 | 39 | 25 | 20 |
+
+  Marge droite médiane, pour un crop de 48 px de haut : 3,6 px, 7,3 px et 8,0 px. Les deux det rendent à peu près la marge
+  apprise.
+- **Prochain essai :** agrandir les boîtes du det à droite seulement, de 0,1 à environ 0,25 fois la hauteur du texte. Marge
+  fixe : une cible aléatoire serait apprise de façon floue. Les logiciels ne la règlent pas. L'essai fait en v5 (« agrandir
+  toutes les boîtes ») datait d'avant les kernels calibrés.
+
+### Fonctions de marge existantes (relues, pas encore modifiées)
+
+- `padded_box_from_xyxy` : en ratio par côté, la gauche et la droite sont en proportion de la **largeur**. À compléter.
+- `randomize_padding_each_side` (crops rec) : pixels fixes (-3 à +11), donc bien plus fort sur un petit texte. À passer en
+  proportion de la hauteur.
+- `randomize__each_point` : presque inutile, car PaddleX reprend le plus petit rectangle qui contient les 4 points.
+- `simulate_tilt` : n'agit que sur 2 % des crops (deux tirages à la suite).
+- `change_box_size` et `dynamic_padding` : sans effet dans la génération actuelle. À supprimer.
+
+### `RecConAug`, mesuré sur ce train
+
+Augmentation de PaddleOCR, présente dans la config officielle : elle colle un ou deux autres crops à droite, en mémoire.
+
+- Elle renonce au-delà de 25 caractères ou de 320 px de large (à 48 px de haut) : elle ne colle vraiment que dans 12 % des
+  exemples (simulation).
+- 42 % de ces collages soudent deux mots sans espace dans l'étiquette, soit environ 5 % des exemples. Elle reste donc
+  suspecte pour les **mots collés**, mais peu pour les caractères répétés avalés.
+- Le texte est surtout tassé par le redimensionnement normal à 320 px, avec ou sans elle : 22 % des crops seuls à 48 px de
+  haut, 43 % à 64 px.
+
+## Polices fantaisie et fausses boîtes du det (26 décembre 2026)
+
+- **Le meilleur det reste `03_mosaiques`, epoch 3.** `04_polices_endings` prend plus souvent le décor pour du texte : sur 500
+  images de test sans texte, réduites à 720 px de large, 31 ont une fausse boîte, contre 17. Une partie de ces boîtes est du
+  vrai texte du décor (génériques, titres).
+- Les polices fantaisie sont le premier suspect, sans preuve : le dataset du `04` avait aussi d'autres changements.
+- Avant, `style_transform` tirait une police parmi les 87 familles installées sur le PC, toutes avec la même chance.
+- **Critère automatique écarté :** noter les polices par les erreurs du rec officiel repère Uncial Antiqua ou Pirata One, mais
+  pas MedievalSharp ni Knewave, et accuse Montserrat Alternates à tort.
+- **Fait :** 40 familles libres dans le dépôt (24,7 Mo), en trois groupes. On tire le groupe (`font_group_weights`), puis une
+  famille de ce groupe. Par défaut : `standard` 80 %, `stylized` 17 %, `decorative` 3 %. Ces valeurs sont un choix de départ,
+  **pas encore validé par un entraînement**. Le det et le rec gardent les mêmes images.
+- **Polices Microsoft :** Trebuchet, Arial et Verdana sont la police principale de 57 % des 141 pistes `.ass`. Non libres, elles
+  ne sont pas dans le dépôt, mais les MKV les fournissent souvent. Équivalents : Liberation Sans (Arial) et DejaVu Sans
+  (Verdana). Trebuchet n'en a pas de très proche.
+- La police ne change que si le sous-titre est seul à l'écran et dans le style dominant de la piste : 79 % des instants. Jamais
+  dans certains épisodes, où le style des panneaux est dominant (Monogatari, Houseki no Kuni).

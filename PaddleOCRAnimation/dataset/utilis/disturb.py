@@ -1,52 +1,21 @@
 from PIL import Image, ImageFilter, ImageDraw
 from ...video.classes import eventWithPilList, eventWithPil
-from typing import overload
+from .fonts import pick_font
+from typing import Mapping, overload
 import random
 import numpy as np
 from io import BytesIO
 from ass import line, data, section
 from copy import deepcopy
-import matplotlib.font_manager as fm
 from datetime import timedelta
 import re
 import logging
 from os.path import exists, dirname, join
 import pandas as pd
 from string import digits
-from functools import lru_cache
 
 logger = logging.getLogger(__name__)
 
-# A font must be able to draw all of these to be picked by style_transform
-REQUIRED_CHARS = frozenset(
-    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-    "àâçéèêëîïôöùûüœæÀÂÇÉÈÊËÎÏÔÖÙÛÜŒÆ"
-    ".,;:!?…'’\"«»“”-–—()%€ "
-)
-
-
-@lru_cache(maxsize=1)
-def get_french_fonts() -> tuple[str, ...]:
-    """Return the installed font families that can draw every REQUIRED_CHARS character.
-
-    Without this filter, libass silently replaces the missing glyphs with a fallback font.
-    The result is cached: restart Python after installing new fonts.
-
-    Raises:
-        RuntimeError: If no installed font covers REQUIRED_CHARS.
-    """
-    required = {ord(c) for c in REQUIRED_CHARS}
-    names = set()
-    for path in fm.findSystemFonts(fontext='ttf'):
-        try:
-            font = fm.get_font(path)
-            if required <= font.get_charmap().keys():
-                names.add(font.family_name)
-        except Exception as e:
-            logger.debug(f"Unreadable font skipped {path}: {e}")
-    if not names:
-        raise RuntimeError("No installed font covers the French alphabet")
-    return tuple(sorted(names))
 
 def replace_random_space(s: str, replacement: str, chance_of_first: float = 0) -> str:
     if random.random() < chance_of_first:
@@ -631,12 +600,12 @@ def disturb_image(img: Image.Image, event_list: eventWithPilList | None = None):
 
 
 
-def style_transform(style: line.Style) -> line.Style:
+def style_transform(style: line.Style, font_group_weights: Mapping[str, float] | None = None) -> line.Style:
     """Applique des transformations aléatoires sur les attributs d'un style de ligne.
 
     Cette fonction modifie aléatoirement certains paramètres visuels d'un objet `line.Style`
     pour créer de la diversité graphique :
-        - Changement de police (parmi celles qui ont tout l'alphabet français, voir get_french_fonts)
+        - Changement de police (parmi celles du dépôt, voir `fonts.pick_font`)
         - Perturbation des couleurs (primaire et contour) via une distribution normale
         - Légère variation de la taille de police
         - Inversion d'alignement (haut ↔ bas) pour certains cas
@@ -644,6 +613,7 @@ def style_transform(style: line.Style) -> line.Style:
 
     Args:
         style (line.Style): Style de ligne d'origine à transformer.
+        font_group_weights (Mapping[str, float] | None, optional): Voir `fonts.pick_font`.
 
     Returns:
         line.Style: Nouveau style modifié de manière aléatoire.
@@ -655,7 +625,7 @@ def style_transform(style: line.Style) -> line.Style:
 
     style = deepcopy(style)
     if random.random() < 0.60:
-        style.fontname = random.choice(get_french_fonts())
+        style.fontname = pick_font(font_group_weights)
 
     if random.random() < 0.25:
         style.primary_color = change_color(style.primary_color)
@@ -683,7 +653,8 @@ def disturb_text(
         event_list: section.EventsSection,
         p_three_dots_before: float = 0.04,
         p_three_dots_after: float = 0.07,
-        timestamp: float | timedelta | None = None
+        timestamp: float | timedelta | None = None,
+        language: str = 'fre'
         ) -> section.EventsSection:
     """Applies simple random text perturbations to subtitle dialogue events (in place).
 
@@ -698,6 +669,8 @@ def disturb_text(
         p_three_dots_after: Probability to append ellipses.
         timestamp: If given (seconds or timedelta), only events active at this time may receive
             ellipses (word reduction is currently unconditional).
+        language: Language of the subtitles. French words, and a space before "?" and "!", are only
+            added to French subtitles. Defaults to `fre`.
 
     Returns:
         The same EventsSection object, modified in place.
@@ -778,6 +751,7 @@ def disturb_text(
     
     def add_any_spe_char(
             event: line.Dialogue, p: float = 0.15,
+            french: bool = True,
     ) -> line.Dialogue:
         if random.random() >p:
             return event
@@ -790,6 +764,8 @@ def disturb_text(
             '«', '»', 'æ', 'µ', '$', '#', ')', 'ï', '²', 'ß'
         ]
 
+        if not french:
+            dic = [char for char in dic if char not in '?!']
         spe_char = random.choice(dic)
         event.text = replace_random_space(s=event.text, replacement=' '+spe_char+' ')
         return event
@@ -877,14 +853,15 @@ def disturb_text(
     def keep_one_word(
             event: line.Dialogue, p: float = 0.20,
             p_capitalize: float = 0.20, p_upper: float = 0.05,
-            p_spe_char: float = 0.4
+            p_spe_char: float = 0.4,
+            french: bool = True
         ) -> line.Dialogue:
         """replace the event text by one word
         """
         if random.random() > p:
             return event
         
-        modification = random.choices(population=['keep_one_existing', 'keep_one_new', 'keep_number'], weights=[25, 35, 20])[0]
+        modification = random.choices(population=['keep_one_existing', 'keep_one_new', 'keep_number'], weights=[25, 35 if french else 0, 20])[0]
         if modification == 'keep_one_existing':
             text = re.sub(r'\{.*?\}', '', event.text)
             word_list = text.replace("\n", " ").split(" ")
@@ -935,6 +912,8 @@ def disturb_text(
 
         if random.random() < p_spe_char:
             spe_char = random.choices(population=[' ?', '.', '…', ' !', ','], weights=[10, 13, 7, 10, 10])[0]
+            if not french:
+                spe_char = spe_char.strip()
             word = word + spe_char
 
         event.text = word
@@ -985,12 +964,14 @@ def disturb_text(
     if isinstance(timestamp, float) or isinstance(timestamp, int):
         timestamp = timedelta(seconds=timestamp)
 
+    french = language == 'fre'
     for i, event in enumerate(event_list):
         if '{' in event_list[i].text.replace(r'{\i1}','').replace(r'{\i0}','').replace(r'{\b1}','').replace(r'{\b0}',''):
             continue
-        event_list[i]= add_one_spe_char_word(
-            event
-        )
+        if french:
+            event_list[i]= add_one_spe_char_word(
+                event
+            )
         event_list[i]= capitalize_sentence(
             event
         )
@@ -998,13 +979,15 @@ def disturb_text(
             event
         )
         event_list[i] = add_any_spe_char(
-            event
+            event,
+            french=french
         )
         event_list[i] = add_prio_spe_char(
             event
         )
         event_list[i] = keep_one_word(
-            event
+            event,
+            french=french
         )
         event_list[i] = add_three_dots(
             event,

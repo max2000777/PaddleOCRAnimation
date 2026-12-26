@@ -1,4 +1,5 @@
 import subprocess
+from copy import deepcopy
 from os.path import exists, dirname, abspath, join, relpath
 from os import makedirs
 import importlib.resources
@@ -11,6 +12,7 @@ from .DocumentPlus import DocumentPlus, split_dialogue
 from .RendererClean import Box
 from ..Video import eventWithPil, FrameToBoxEvent, eventWithPilList, padded_box_from_xyxy
 from...dataset.utilis.disturb import simulate_CreateDoubleBorder
+from ...dataset.utilis.color_isolation import isolate_event
 from datetime import datetime
 from ..classes import dataset_image
 from typing import Literal
@@ -217,6 +219,7 @@ def vobsubpng_to_eventWithPilList(
         padding: tuple[int,int,int,int] | tuple[float,float,float,float] | float = (7,2,3,1),
         p_CreateDoubleBorder: float = 0.4,
         p_crop_png: float = 0.6,
+        p_isolated_colors: float = 0.25,
 )->eventWithPilList:
     """
     Build an image/text dataset by pairing VobSub PNG subtitles with timed subtitle events
@@ -240,6 +243,8 @@ def vobsubpng_to_eventWithPilList(
             line events and align them with detected boxes.
         padding: Padding applied to each detected bounding box (clamped to image bounds):
             (left, top, right, bottom) in pixels, or ratios as in `padded_box_from_xyxy`.
+        p_isolated_colors: Probability of turning an image in black on white, as the batch conversion
+            of Subtitle Edit does. An image that would lose a part of its text is not changed.
 
     Returns:
         eventWithPilList: A list-like container of `eventWithPil` objects. Each element
@@ -368,9 +373,16 @@ def vobsubpng_to_eventWithPilList(
                 three_dots_padding=3, point_padding=2
             )
             b = padded_box_from_xyxy(bbox, sub_image.size, d_padding)
-            baseline_b = adjust_box_to_baseline(sub_image, box=b) if multiline == False else None
+            # a copy, because the same box is returned when there is nothing to adjust: it would be moved twice
+            baseline_b = adjust_box_to_baseline(sub_image, box=deepcopy(b)) if multiline == False else None
             event_list.append(FrameToBoxEvent(Event=corresponding_event[j], Boxes=b, baseline_Boxes=baseline_b))
         
+        if random.random() < p_isolated_colors:
+            isolated = isolate_event(eventWithPil(image=sub_image, events=event_list))
+            if isolated is not None:
+                event_with_pil_list.append(isolated)
+                continue
+
         if random.random() < p_CreateDoubleBorder:
             border_size = 10
             sub_image = simulate_CreateDoubleBorder(sub_image, borderSize=border_size)

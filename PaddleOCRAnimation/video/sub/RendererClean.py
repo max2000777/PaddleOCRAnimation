@@ -11,7 +11,7 @@ from ass import Document
 
 from functools import cached_property
 
-from os.path import join, dirname, abspath
+from os.path import join, dirname, abspath, basename
 
 from platform import system
 
@@ -456,6 +456,16 @@ class Context(ctypes.Structure):
             ctypes.byref(self),
             ptr)
 
+    def add_font(self, path) -> None:
+        """Make a font file available to the renderers, in addition to `fonts_dir`.
+
+        Only the renderers whose `set_fonts` is called afterwards can use it.
+        """
+        with open(path, "rb") as f:
+            data = f.read()
+        # libass keeps its own copy of the data
+        _libass.ass_add_font(ctypes.byref(self), basename(path).encode("utf-8"), data, len(data))
+
     def make_renderer(self) -> 'Renderer':
         """ Make a renderer instance for rendering tracks. """
         renderer = _libass.ass_renderer_init(ctypes.byref(self)).contents
@@ -821,6 +831,14 @@ _libc.free.argtypes = [ctypes.c_void_p]
 _libass.ass_library_init.restype = ctypes.POINTER(Context)
 
 _libass.ass_library_done.argtypes = [ctypes.POINTER(Context)]
+
+_libass.ass_add_font.argtypes = [
+    ctypes.POINTER(Context),
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.c_int
+]
+_libass.ass_add_font.restype = None
 
 _libass.ass_renderer_init.argtypes = [ctypes.POINTER(Context)]
 _libass.ass_renderer_init.restype = ctypes.POINTER(Renderer)

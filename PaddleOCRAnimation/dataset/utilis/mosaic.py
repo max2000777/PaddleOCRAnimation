@@ -24,7 +24,7 @@ JPEG_QUALITY = 80
 TEXT_PROBABILITY = 0.45
 REPEATS = (1, 1, 1, 2, 3, 4)
 
-FRAME_NAME = re.compile(r'(?P<episode>.+)_s\d+_t[\d.]+\.png')
+FRAME_NAME = re.compile(r'(?P<episode>.+)_s\d+(?:_[^_]+)?_t[\d.]+\.png')
 
 
 @dataclass(frozen=True, eq=False)
