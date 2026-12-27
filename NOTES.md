@@ -598,3 +598,37 @@ corrigé en le comparant aux images : quelques erreurs ont pu y rester.
 - **Ajoutées à `stylized` :** Rosarivo et Radley. **Écartée :** Della Respira, la plus proche à l'œil, mais elle n'a ni `…`, ni `’`,
   ni `”`, et ne reproduit pas ces erreurs. Une police qui ressemble n'est pas forcément une police qui piège le modèle.
 - **Effet pas encore validé par un entraînement.** Chacune n'a qu'environ 0,8 % des tirages : c'est peut-être trop peu.
+
+## Crops à polices rares, pour le rec seulement (27 décembre 2026)
+
+- **Constat :** avec les groupes de polices, `decorative` ne fait que 131 des 10 811 crops du train, soit 8 à 23 par police.
+- **Effet mesuré** avec les 40 mêmes phrases sur les mêmes fonds de test, à 720 px. `02` avait été entraîné avec les polices du PC, dont
+  beaucoup de polices déformées. Les taux sont gonflés par quelques phrases aux majuscules aléatoires :
+
+  | lignes fausses | officiel | `02`, epoch 9 | `06`, epoch 12 |
+  |---|---|---|---|
+  | `standard` (760) | 26,6 % | 3,4 % | 3,9 % |
+  | `stylized` (880) | 39,3 % | 6,9 % | 6,7 % |
+  | `decorative` (320) | 49,7 % | 19,7 % | 24,4 % |
+  | Uncial Antiqua (40), absente du dépôt, vue par `02` | 92,5 % | 40 % | 90 % |
+
+  Seules les polices très déformées gagnent à être vues plus souvent. Le gain attendu à l'usage est donc faible.
+- **Fait :** `create_font_crops` (notebook 01), 3 000 crops pour le train et 300 pour le test, environ 50 s. 80 % `decorative`, 20 %
+  `stylized`. Rien ne change pour le det.
+  - Textes : dialogues du style principal des pistes extraites. 83 % des étiquettes du train ne sont pas dans `recTrain.txt`.
+  - Fonds : images sans texte d'au moins 600 × 480 px, chaque vidéo ayant la même chance. Le texte est dégradé après avoir été
+    posé, sinon il serait trop net par rapport au fond.
+- **Piège de `ratio_list`, vérifié en exécutant `MultiScaleDataSet` :** le tirage à chaque epoch est calculé puis ignoré. PaddleOCR
+  prend les N premières lignes de tous les fichiers mis bout à bout. Avec `[1.0, 0.33]`, ce sont toujours les 990 premiers crops de
+  `recTrain_polices.txt`. Si ce fichier n'était pas le dernier, la coupe tomberait sur `recTrain.txt`.
+- **À battre** sur le `recTest_polices.txt` du 27 décembre (300 crops) : officiel 178 lignes fausses, `02` 85, `06` 83. L'écart entre
+  `02` et `06` du tableau ci-dessus ne s'y retrouve donc pas. Sur un premier tirage, c'était 168, 65 et 82 : le résultat varie d'un
+  tirage à l'autre, il faut comparer les modèles sur le même fichier. Les polices y sont celles du train : il ne dit rien des polices
+  jamais vues.
+- **Pas encore validé par un entraînement.** À comparer à un run identique sans ces crops (`ratio_list: [1.0, 0.0]`), en vérifiant aussi
+  les vrais DVD.
+- **Corrigé :** les épisodes 9 et 10 de Banner of the Stars II écrivent `*Default` pour le style `Default`. libass ignore l'étoile, mais
+  notre code ne trouvait pas le style : ces épisodes ne donnaient aucune image avec texte. `parse_file_plus` la retire. Les datasets
+  générés avant sont touchés. Sur 160 pistes, aucun autre nom de style ne pose problème.
+- **Pas corrigé :** les commentaires des `.ass` (`Comment:`) sont comptés comme des sous-titres actifs, puis l'image est sautée car rien
+  n'est dessiné. Pas de mauvaise étiquette, seulement des images perdues : 193 à 263 s par épisode de Sousou no Frieren.

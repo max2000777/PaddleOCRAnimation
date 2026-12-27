@@ -57,6 +57,9 @@ Le paquet `PaddleOCRAnimation/` produit des données ; l'entraînement se fait d
    La police est remplacée dans 60 % des styles modifiés (`utilis/fonts.py`) : tirage d'un groupe, puis d'une famille parmi
    celles du dépôt (`libs/fonts/standard`, `stylized`, `monospace`, `decorative`). La chance de chaque groupe se règle avec
    `font_group_weights`. N'y mettre que des polices libres, car le dépôt est public (licences dans `libs/fonts/README.md`).
+   Les polices très déformées sont rares dans les images det, pour ne pas y ajouter de fausses boîtes. Le rec en reçoit à part :
+   `dataset/font_crops.py: create_font_crops` (étapes dans `utilis/font_lines.py`) dessine des dialogues des pistes extraites
+   sur les images sans texte du même split. Le nom du crop contient sa police (`_font<n°>_<famille>_0.png`).
 4. **Formats PaddleOCR** (`dataset/detDataset.py`, `recDataset.py`) :
    - det : `chemin\t[{"transcription": ..., "points": [[x,y]×4]}]` ; la transcription `###` marque une zone à
      ignorer ;
@@ -114,6 +117,8 @@ Le paquet `PaddleOCRAnimation/` produit des données ; l'entraînement se fait d
   l'absence de `not in model` ou `shape mismatch` dans le log.
 - **Dataset : ne jamais retirer une étiquette en laissant le texte visible**, sinon le det apprend à l'ignorer. Mieux
   vaut sauter l'image entière, comme pour le karaoké découpé (`is_split_karaoke`).
+- **Crops à polices rares dans un fichier à part** : `recTrain_polices.txt`, toujours **en dernier** dans `label_file_list`, et dosé
+  par `ratio_list` (raisons dans `NOTES.md`). `recTest_polices.txt` s'évalue à part, pas dans le bloc `Eval`.
 - **Méthode** : partir des configs officielles, ne changer qu'un paramètre à la fois et le mesurer.
   - Candidat suivant si les mots sont collés : `RecConAug` (`prob: 0`). Il concatène deux crops sans insérer d'espace
     dans le label.

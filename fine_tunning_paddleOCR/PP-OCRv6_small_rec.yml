@@ -87,6 +87,9 @@ Train:
     ext_op_transform_idx: 1
     label_file_list:
     - /home/nikto/Data/PaddleOCRAnimation/Image_dataset/rec_images/recTrain.txt
+    # Crops à polices rares, toujours en dernier : PaddleOCR prend les N premières lignes de toute la liste
+    - /home/nikto/Data/PaddleOCRAnimation/Image_dataset/rec_images/recTrain_polices.txt
+    ratio_list: [1.0, 0.33] # environ 1 000 crops sur 3 000, les mêmes à chaque epoch
     transforms:
     - DecodeImage:
         img_mode: BGR

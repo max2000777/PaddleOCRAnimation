@@ -129,3 +129,18 @@ def test_fonts_of_a_directory_are_recognized(tmp_path):
     renderer.render_frame(track, timedelta(seconds=1))
     assert context.get_drawn_font(family, 400, 0) == family
     assert context.get_drawn_font("Jamais demandée", 400, 0) is None
+
+
+@pytest.mark.parametrize("name, expected", [("*Sign", SIGN), ("**Sign", SIGN), ("Sign", SIGN), ("*Default", NORMAL)])
+def test_star_before_a_style_name_is_ignored(tmp_path, name, expected):
+    document = DocumentPlus()
+    document.styles.extend(STYLES)
+    document.events.append(line.Dialogue(end=timedelta(seconds=5), style=name, text="Oui"))
+    path = tmp_path / "track.ass"
+    with open(path, "w", encoding="utf_8_sig") as f:
+        document.dump_file(f)
+    assert f",{name}," in path.read_text(encoding="utf_8_sig")
+
+    document = DocumentPlus.parse_file_plus(path)
+    (event,) = document.events
+    assert get_line_style(event.text, document.get_event_style(event), document.styles) == expected

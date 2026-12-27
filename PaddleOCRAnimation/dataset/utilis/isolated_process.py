@@ -20,7 +20,13 @@ def configure_logging(level: str) -> None:
     )
 
 
-def _initialize_process(logging_level: str, ass_log_level: str | None) -> None:
+def initialize_process(logging_level: str, ass_log_level: str | None) -> None:
+    """Prepare a new process: its logs and the messages of libass go to `LOG_FILE`.
+
+    Args:
+        logging_level (str): Logging level of the process.
+        ass_log_level (str | None): See `redirect_c_stdout_to_logger`.
+    """
     configure_logging(logging_level)
     redirect_c_stdout_to_logger(ass_log_level=ass_log_level)
 
@@ -49,7 +55,7 @@ def run_in_new_process(
     with ProcessPoolExecutor(
         max_workers=1,
         mp_context=multiprocessing.get_context('spawn'),
-        initializer=_initialize_process,
+        initializer=initialize_process,
         initargs=(logging_level, ass_log_level)
     ) as executor:
         return executor.submit(function, **kwargs).result()

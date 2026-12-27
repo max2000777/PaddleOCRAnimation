@@ -253,6 +253,9 @@ class DocumentPlus(ass.Document):
         If an SRT file is provided, it is first converted to ASS format before parsing.
         Optionally, the parsed events can be automatically sorted by start time.
 
+        Some old files write `*Default` in an event to use the style `Default`. As in libass, the
+        stars at the start of these names are removed.
+
         Args:
             f (TextIOWrapper | Path | str): File object or path to an ASS or SRT file.
             sort (bool, optional): If True (default), events are sorted by start time.
@@ -274,6 +277,9 @@ class DocumentPlus(ass.Document):
         else:
             raise ValueError(f'f should be a TextIOWrapper or a valid path to a .srt or .ass file')
         
+        for event in doc.events:
+            event.style = event.style.lstrip("*")
+
         if sort:
             doc = doc.sort_events()
         return doc

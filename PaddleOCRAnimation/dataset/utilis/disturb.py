@@ -452,6 +452,81 @@ def simulate_CreateDoubleBorder(
     return result
 
 
+def add_random_noise(img: Image.Image) -> Image.Image:
+    """Randomly add grain, then black and white dots, to an image."""
+    if random.random() < 0.15:
+        img = add_noise(img, std=random.uniform(2, 12))
+
+    if random.random() < 0.1:
+        img = salt_and_pepper(img).convert('RGBA') if img.mode == 'RGBA' else salt_and_pepper(img)
+    return img
+
+
+def value_from_resolution(
+        resolution: float, low_res_value: float, high_res_value: float,
+        low_res: float = 480, high_res: float = 1080,
+    ) -> float:
+    """Interpolate or extrapolate a value known for two resolutions (heights of a video, in pixels)."""
+    slope = (high_res_value - low_res_value) / (high_res - low_res)
+    return low_res_value + slope * (resolution - low_res)
+
+
+@overload
+def degrade_quality(
+        img: Image.Image, event_list: eventWithPilList, resolution: float
+    ) -> tuple[Image.Image, eventWithPilList]:
+    ...
+@overload
+def degrade_quality(img: Image.Image, event_list: None, resolution: float) -> Image.Image:
+    ...
+def degrade_quality(img: Image.Image, event_list: eventWithPilList | None, resolution: float):
+    """Blur, compress, pixelate or shrink an image, or keep it as it is (40 % of the time).
+
+    Args:
+        img (Image.Image): Image to degrade.
+        event_list (eventWithPilList | None): Subtitles of the image, updated with it.
+        resolution (float): Height of the whole video frame, even if `img` is only a part of it. The
+            degradation is stronger on a high resolution, where the text is bigger.
+
+    Returns:
+        Image.Image | tuple[Image.Image, eventWithPilList]: The image, and the updated subtitles if
+            they were given.
+    """
+    def draw(low_res: tuple[float, float], high_res: tuple[float, float]) -> float:
+        """Draw a value from the (mean, standard deviation) of a low and of a high resolution."""
+        mean, deviation = (value_from_resolution(resolution, *values) for values in zip(low_res, high_res))
+        return random.gauss(mu=mean, sigma=deviation)
+
+    degradation = random.choices(
+        population=['GaussianBlur', 'jpeg_compress', 'pixelate_image', 'change_rez_image', 'None'],
+        weights=   [            10,              15,               20,                  8,     40], k=1
+    )[0]
+
+    if degradation == 'GaussianBlur':
+        img = img.filter(ImageFilter.GaussianBlur(radius=draw(low_res=(0.6, 0.1), high_res=(2, 0.25))))
+
+    elif degradation == 'jpeg_compress':
+        img = jpeg_compress(img, quality=int(draw(low_res=(85, 3), high_res=(30, 8))))
+
+    elif degradation == 'pixelate_image':
+        factor = draw(low_res=(0.95, 0.04), high_res=(0.55, 0.12))
+        if event_list is None:
+            img = pixelate_image(img=img, factor=factor)
+        else:
+            img, event_list = pixelate_image(img=img, event_list=event_list, factor=factor)
+
+    elif degradation == 'change_rez_image':
+        ratio = draw(low_res=(0.95, 0.04), high_res=(0.60, 0.14))
+        if event_list is None:
+            img = change_rez_image(img=img, ratio=ratio)
+        else:
+            img, event_list = change_rez_image(img=img, event_list=event_list, ratio=ratio)
+
+    if event_list is None:
+        return img
+    return img, event_list
+
+
 @overload
 def disturb_image(img: Image.Image, event_list: eventWithPilList) -> tuple[Image.Image, eventWithPilList]:
     ...
@@ -473,131 +548,35 @@ def disturb_image(img: Image.Image, event_list: eventWithPilList | None = None):
         Image.Image | tuple[Image.Image, eventWithPilList]:  
             The distorted image, and the updated event list if provided.
     """
-    def linear_value_from_resolution(
-        resolution: float,
-        value_low_res: float,
-        value_high_res: float,
-        low_res: float = 480,
-        high_res: float = 1080,
-    ) -> float:
-        """
-        Interpole/extrapole linéairement une valeur en fonction de la résolution.
-        """
-        if low_res == high_res:
-            raise ValueError("low_res et high_res doivent être différents.")
-
-        a = (value_high_res - value_low_res) / (high_res - low_res)
-        b = value_low_res - a * low_res
-        return a * resolution + b
-
-
-    def get_mu_sigma_from_resolution(
-        resolution: float,
-        mu_low_res: float,
-        mu_high_res: float,
-        sigma_low_res: float,
-        sigma_high_res: float,
-        low_res: float = 480,
-        high_res: float = 1080,
-    ) -> tuple[float, float]:
-        """
-        Renvoie (mu, sigma) interpolés/extrapolés selon la résolution.
-        """
-        mu = linear_value_from_resolution(
-            resolution=resolution,
-            value_low_res=mu_low_res,
-            value_high_res=mu_high_res,
-            low_res=low_res,
-            high_res=high_res,
-        )
-
-        sigma = linear_value_from_resolution(
-            resolution=resolution,
-            value_low_res=sigma_low_res,
-            value_high_res=sigma_high_res,
-            low_res=low_res,
-            high_res=high_res,
-        )
-
-        return mu, sigma
-    original_w, original_h = img.size
-    transforms_applied = []
-
-    hard_quality_degradation = random.choices(
-        population=['GaussianBlur', 'jpeg_compress', 'pixelate_image', 'change_rez_image', 'None'],
-        weights=   [            10,              15,               20,                  8,     40], k=1
-    )[0]
+    original_h = img.height
 
     if random.random() < 0.25:
         if event_list is None:
             img=crop_image(image=img)
         else:
             img, event_list = crop_image(image=img, event_list=event_list)
-        transforms_applied.append("crop_image")
 
     elif random.random() < 0.20:
         if event_list is None:
             img=crop_image(image=img, reverse=True)
         else:
             img, event_list = crop_image(image=img, event_list=event_list, reverse=True)
-        transforms_applied.append("crop_image_reverse")
 
-    if random.random() < 0.15:
-        img = add_noise(img, std=random.uniform(2, 12))
-        transforms_applied.append("add_noise")
-
-    if random.random() < 0.1:
-        img = salt_and_pepper(img).convert('RGBA') if img.mode == 'RGBA' else salt_and_pepper(img)
-        transforms_applied.append("salt_and_pepper")
+    img = add_random_noise(img)
 
     if random.random()<0.20:
         if event_list is None:
             img=add_black_band(img=img)
         else:
             img, event_list = add_black_band(img=img, event_list=event_list)
-        transforms_applied.append("add_black_band")
 
-    if hard_quality_degradation == "GaussianBlur":
-        mu, sigma = get_mu_sigma_from_resolution(resolution=original_h, mu_high_res=2, mu_low_res=0.6,
-                                                 sigma_high_res=0.25, sigma_low_res=0.1)
-        radius=random.gauss(mu= mu, sigma=sigma)
-        img = img.filter(ImageFilter.GaussianBlur(radius=radius))
-        transforms_applied.append("GaussianBlur")
-
-    elif hard_quality_degradation == 'jpeg_compress':
-        mu, sigma = get_mu_sigma_from_resolution(resolution=original_h, mu_high_res=30, mu_low_res=85,
-                                                 sigma_high_res=8, sigma_low_res=3)
-        quality = int(random.gauss(mu= mu, sigma=sigma))
-        img = jpeg_compress(img, quality=quality)
-        transforms_applied.append("jpeg_compress")
-
-    elif hard_quality_degradation == 'pixelate_image':
-        mu, sigma = get_mu_sigma_from_resolution(resolution=original_h, mu_high_res=0.55, mu_low_res=0.95,
-                                                 sigma_high_res=0.12, sigma_low_res=0.04)
-        factor = random.gauss(mu= mu, sigma=sigma)
-        if event_list is None:
-            img = pixelate_image(img=img, factor=factor)
-        else:
-            img, event_list = pixelate_image(img=img, event_list=event_list, factor=factor)
-        transforms_applied.append("pixelate_image")
-    
-    elif hard_quality_degradation == 'change_rez_image':
-        mu, sigma = get_mu_sigma_from_resolution(resolution=original_h, mu_high_res=0.60, mu_low_res=0.95,
-                                                 sigma_high_res=0.14, sigma_low_res=0.04)
-        ratio = random.gauss(mu=mu, sigma=sigma)
-        if event_list is None:
-            img=change_rez_image(img=img, ratio=ratio)
-        else:
-            img, event_list = change_rez_image(img=img, event_list=event_list, ratio=ratio)
-        transforms_applied.append("change_rez_image")
-
-    if event_list is None:
-        return img
-    return img, event_list
+    return degrade_quality(img, event_list, resolution=original_h)
 
 
 
-def style_transform(style: line.Style, font_group_weights: Mapping[str, float] | None = None) -> line.Style:
+def style_transform(
+        style: line.Style, font_group_weights: Mapping[str, float] | None = None, p_font: float = 0.60
+    ) -> line.Style:
     """Applique des transformations aléatoires sur les attributs d'un style de ligne.
 
     Cette fonction modifie aléatoirement certains paramètres visuels d'un objet `line.Style`
@@ -611,6 +590,7 @@ def style_transform(style: line.Style, font_group_weights: Mapping[str, float] |
     Args:
         style (line.Style): Style de ligne d'origine à transformer.
         font_group_weights (Mapping[str, float] | None, optional): Voir `fonts.pick_font`.
+        p_font (float, optional): Probabilité de changer la police. Defaults to 0.60.
 
     Returns:
         line.Style: Nouveau style modifié de manière aléatoire.
@@ -621,7 +601,7 @@ def style_transform(style: line.Style, font_group_weights: Mapping[str, float] |
         return color
 
     style = deepcopy(style)
-    if random.random() < 0.60:
+    if random.random() < p_font:
         style.fontname = pick_font(font_group_weights)
 
     if random.random() < 0.25:

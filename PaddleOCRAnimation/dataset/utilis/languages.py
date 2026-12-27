@@ -3,6 +3,7 @@
 import logging
 import re
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Mapping
 
@@ -10,7 +11,25 @@ from ...video.Video import Video
 
 logger = logging.getLogger(__name__)
 
-IMAGE_LANGUAGE = re.compile(r'.*_s\d+_(?P<language>[^_]+)_t\d')
+IMAGE_NAME = re.compile(
+    r'(?P<video>.*)_s(?P<sub_id>\d+)_(?P<language>[^_]+)_t(?P<timestamp>\d+(?:\.\d+)?)'
+)
+
+
+@dataclass(frozen=True)
+class ImageOrigin:
+    """Where an image of the dataset comes from, as written in its name by `image_stem`.
+
+    Attributes:
+        video (str): Name of the video, without its extension.
+        sub_id (int): ID of the subtitle track.
+        language (str): Language code of the track.
+        timestamp (float): Timestamp of the frame, in seconds.
+    """
+    video: str
+    sub_id: int
+    language: str
+    timestamp: float
 
 
 def image_stem(vid_name: str, sub_id: int, timestamp: float, language: str | None = None) -> str:
@@ -19,18 +38,26 @@ def image_stem(vid_name: str, sub_id: int, timestamp: float, language: str | Non
     return f'{vid_name}_s{sub_id}{language_part}_t{timestamp}'
 
 
-def language_from_image_name(path: str | Path) -> str | None:
-    """Return the subtitle language written in the name of an image or of a recognition crop.
+def origin_from_image_name(path: str | Path) -> ImageOrigin | None:
+    """Read the name of an image or of a recognition crop.
 
     Args:
         path (str | Path): Path or name of an image created by `create_ocr_dataset`, or of a crop
             made from it.
 
     Returns:
-        str | None: Language code, or None for the other images (real VobSub, older dataset...).
+        ImageOrigin | None: None for the other images (real VobSub, older dataset...).
     """
-    match = IMAGE_LANGUAGE.match(Path(path).name)
-    return match['language'] if match else None
+    match = IMAGE_NAME.match(Path(path).name)
+    if match is None:
+        return None
+    return ImageOrigin(match['video'], int(match['sub_id']), match['language'], float(match['timestamp']))
+
+
+def language_from_image_name(path: str | Path) -> str | None:
+    """Return the subtitle language written in the name of an image, see `origin_from_image_name`."""
+    origin = origin_from_image_name(path)
+    return origin.language if origin else None
 
 
 def check_secondary_languages(primary: str, secondary: Mapping[str, float]) -> None:
