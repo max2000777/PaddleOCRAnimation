@@ -107,11 +107,8 @@ def disturb_eventWithPil(events: eventWithPil, p_padding:float = 0.15,
             sigma_band_size_perc=0.1
         )
         border_size = 10
-        events.image = simulate_CreateDoubleBorder(events.image, borderSize= border_size, p_change_color=0.2)
-        for sub in events.events:
-            sub.Boxes.add_padding((border_size*2, border_size*2, border_size*2, border_size*2))
-            if sub.baseline_Boxes is not None and sub.baseline_Boxes is not sub.Boxes:
-                sub.baseline_Boxes.add_padding((border_size*2, border_size*2, border_size*2, border_size*2))
+        bordered = simulate_CreateDoubleBorder(events.image, borderSize= border_size, p_change_color=0.2)
+        events.replace_image(bordered, padding=(border_size*2,) * 4)
     else: 
         events = add_transparent_padding(
             events=events, p_padding=p_padding, 

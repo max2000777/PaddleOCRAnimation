@@ -1,3 +1,5 @@
+import re
+
 import ass
 from datetime import timedelta
 from typing import Union, overload, Literal
@@ -9,18 +11,19 @@ from copy import deepcopy
 from pathlib import Path
 from .DocumentSrt import srt_to_ass_lines, parse_str_file
 
-def split_dialogue(dialogue:ass.line.Dialogue) -> list[ass.line.Dialogue]:
-    """split event beacause some OCR apps require singleline event.
+def split_dialogue(dialogue: ass.line.Dialogue) -> list[ass.line.Dialogue]:
+    """Split an event into one event per line, because some OCR apps require single line events.
+
+    A tag also applies to the lines after its own: each line starts with all the tags of the
+    previous ones, so that it keeps its look.
     """
-    from copy import deepcopy
-    text = dialogue.text.replace(r"\N", r'\n')
-    lines = text.split(r'\n')
-    event_list = []
-    for line in lines:
+    events, previous_tags = [], ""
+    for text in re.split(r"\\[Nn]", dialogue.text):
         event = deepcopy(dialogue)
-        event.text = line
-        event_list.append(event)
-    return event_list
+        event.text = previous_tags + text
+        events.append(event)
+        previous_tags += "".join(re.findall(r"\{[^}]*\}", text))
+    return events
 
 
 class DocumentPlus(ass.Document):
@@ -139,6 +142,20 @@ class DocumentPlus(ass.Document):
         return copy
 
 
+    def get_event_style(self, event: ass.line.Dialogue) -> ass.line.Style:
+        """Return the style of an event.
+
+        When there are two "Default" styles, the first one was added by a conversion: the second
+        is used, as in the rendering (`RendererClean.Event.style`).
+
+        Raises:
+            ValueError: If the document does not have this style.
+        """
+        styles = [style for style in self.styles if style.name == event.style]
+        if not styles:
+            raise ValueError(f"Style '{event.style}' introuvable.")
+        return styles[1] if event.style == "Default" and len(styles) > 1 else styles[0]
+
     def doc_event_precis(self, frame: timedelta, event_id: int = 0) -> 'DocumentPlus':
         """
         Extrait un document ne contenant qu'un événement précis actif à un instant donné.
@@ -180,20 +197,7 @@ class DocumentPlus(ass.Document):
         docCopie = DocumentPlus()
         docCopie.info.set_data(self.info)
 
-        if event_precis.style == "Default":
-            default_styles = [s for s in self.styles if s.name == "Default"]
-            if len(default_styles) == 1:
-                style_de_levent = default_styles[0]
-            elif len(default_styles) >= 2:
-                style_de_levent = default_styles[1]
-            else:
-                raise ValueError("Aucun style 'Default' trouvé.")
-        else:
-            style_de_levent = next((s for s in self.styles if s.name == event_precis.style), None)
-            if style_de_levent is None:
-                raise ValueError(f"Style '{event_precis.style}' introuvable.")
-
-        docCopie.styles.set_data([style_de_levent])
+        docCopie.styles.set_data([self.get_event_style(event_precis)])
         docCopie.events.set_data([event_precis])
 
         return docCopie
@@ -203,20 +207,7 @@ class DocumentPlus(ass.Document):
         docCopie = DocumentPlus()
         docCopie.info.set_data(self.info)
 
-        if event.style == "Default":
-            default_styles = [s for s in self.styles if s.name == "Default"]
-            if len(default_styles) == 1:
-                style_de_levent = default_styles[0]
-            elif len(default_styles) >= 2:
-                style_de_levent = default_styles[1]
-            else:
-                raise ValueError("Aucun style 'Default' trouvé.")
-        else:
-            style_de_levent = next((s for s in self.styles if s.name == event.style), None)
-            if style_de_levent is None:
-                raise ValueError(f"Style '{event.style}' introuvable.")
-
-        docCopie.styles.set_data([style_de_levent])
+        docCopie.styles.set_data([self.get_event_style(event)])
         docCopie.events.set_data([event])
 
         return docCopie

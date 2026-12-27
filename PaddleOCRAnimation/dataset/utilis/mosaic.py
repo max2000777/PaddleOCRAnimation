@@ -216,7 +216,8 @@ def render_mosaic(cells: list[Frame], top: int, grid: Grid) -> tuple[Image.Image
         mosaic.paste(zones[frame], (left, upper))
         annotations += [
             {
-                'transcription': annotation['transcription'],
+                # the text and its look. The baseline is only used to cut the recognition crops
+                **{key: value for key, value in annotation.items() if key != 'baseline_points'},
                 'points': [
                     [round(left + x * scale_x), round(upper + (y - top) * scale_y)]
                     for x, y in annotation['points']

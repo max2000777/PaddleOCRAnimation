@@ -7,9 +7,10 @@ from datetime import timedelta
 from os import makedirs, chdir, getcwd, listdir
 from warnings import warn
 from .sub import RendererClean
-from .sub.DocumentPlus import DocumentPlus
-from ass import Dialogue
+from .sub.DocumentPlus import DocumentPlus, split_dialogue
+from .sub.line_style import get_line_style
 from copy import deepcopy
+from dataclasses import replace
 import random
 from platform import system
 from ctypes import cdll
@@ -21,7 +22,7 @@ from .iso_codes import language_from_filename
 from ..dataset.utilis.disturb import disturb_image, style_transform
 from .classes import eventWithPilList, eventWithPil, FrameToBoxEvent, FrameToBoxResult, SubTrackInfo
 from ..video.utilis import detect_text_line_xyxy, adjust_box_to_baseline, split_ass_drawing
-from .sub.box import Box
+from .sub.box import Box, Padding, padding_to_pixels
 from warnings import warn
 from copy import deepcopy
 
@@ -51,40 +52,19 @@ class lineBreakError(Exception):
 def padded_box_from_xyxy(
             box: tuple[int, int, int, int],
             img_size: tuple[int, int],
-            padding: tuple[int, int, int, int] | tuple[float, float, float, float] | float
+            padding: Padding
         ) -> Box:
             """
             Create a padded, image-clamped Box from an (x0, y0, x1, y1) rectangle.
 
-            padding:
-            - float in [0,1]: uniform padding = ratio of box height (applied to all 4 sides)
-            - (l,t,r,b) ints: pixel padding
-            - (l,t,r,b) floats in [0,1]: ratio padding (l/r use box width, t/b use box height)
+            Args:
+                box (tuple[int, int, int, int]): Rectangle around the text, without padding.
+                img_size (tuple[int, int]): (width, height) of the image. The box stays inside it.
+                padding (Padding): Pixels, or ratios of the height of the text (see `padding_to_pixels`).
             """
             w, h = img_size
             x0, y0, x1, y1 = box
-            box_w = x1 - x0
-            box_h = y1 - y0
-
-            if isinstance(padding, float):
-                if not (0.0 <= padding <= 1.0):
-                    raise ValueError("Scalar float padding must be a ratio in [0, 1].")
-                p = int(round(box_h * padding))
-                l = t = r = b = p
-
-            elif isinstance(padding, tuple) and len(padding) == 4 and all(isinstance(p, int) for p in padding):
-                l, t, r, b = padding
-
-            elif isinstance(padding, tuple) and len(padding) == 4 and all(isinstance(p, float) for p in padding):
-                if not all(0.0 <= p <= 1.0 for p in padding):
-                    raise ValueError("Tuple float padding values must be ratios in [0, 1].")
-                l = int(round(box_w * padding[0]))
-                t = int(round(box_h * padding[1]))
-                r = int(round(box_w * padding[2]))
-                b = int(round(box_h * padding[3]))
-
-            else:
-                raise ValueError("Padding must be (l,t,r,b) all int, or all float ratios in [0,1], or a float ratio.")
+            l, t, r, b = padding_to_pixels(padding, line_height=y1 - y0)
 
             # Clamp
             nx0 = max(x0 - l, 0)
@@ -484,7 +464,7 @@ class Video:
             context: RendererClean.Context, piste: int,
             SIZE: tuple[int, int] | None = None,
             multiline: bool = False,
-            padding: tuple[int, int, int, int] | tuple[float, float, float, float] | float = (1, 1, 1, 1),
+            padding: Padding = (1, 1, 1, 1),
             use_transparency: bool = True,
         )-> eventWithPilList:
         """
@@ -503,8 +483,8 @@ class Video:
                 Defaults to the video size.
             multiline (bool, optional): Whether to treat multiline subtitles as one box. 
                 Defaults to False.
-            padding (tuple[int, int, int, int], optional): Padding around detected boxes 
-                (left, top, right, bottom). Defaults to (1, 1, 1, 1).
+            padding (Padding, optional): Padding around detected boxes (left, top, right, bottom), in
+                pixels or in ratios of the text height (see `padding_to_pixels`). Defaults to (1, 1, 1, 1).
             use_transparency (bool, optional): Whether to refine box detection using 
                 the alpha channel from the rendered image. Defaults to True.
 
@@ -525,20 +505,6 @@ class Video:
             - ASS vector drawings are returned with their image but an empty `events` list, so 
             they can be rendered without being labelled as text.
         """
-        def splitDialogue(dialogue: Dialogue) -> list[Dialogue]:
-            """sépare un dialogue de plusieurs lignes en plusieurs dialogues d'une ligne
-            """
-            if len(getattr(dialogue, 'text', '').replace('\\N', '\\n').split('\\n')) >1:
-                # le dialogue à un passage à la ligne, pour avoir une ligne par box un le coupe
-                liste_textes = getattr(dialogue, 'text', '').replace('\\N', '\\n').split('\\n')
-                l_dialogues = []
-                for t in liste_textes:
-                    dialogue_de_ligne = deepcopy(dialogue)
-                    dialogue_de_ligne.text = t
-                    l_dialogues.append(dialogue_de_ligne)
-                return l_dialogues
-            else: 
-                return [dialogue]
         def trier_boxes_par_position(boxes: list[Box]) -> list[Box]:
             """Permet de trier une liste de boites, avec les plus hautes en premier
             en cas d'équalitées c'est la plus à droite qui est choisie
@@ -548,20 +514,6 @@ class Video:
                 x_min = min(point[0] for point in box.full_box)
                 return (y_min, x_min)
             return sorted(boxes, key=position_cle)
-        def change_box_size(
-                box: Box, event_text:str, img_size: tuple[int, int],
-                three_dots_padding: int = 0, point_padding: int =0
-            ) -> Box:
-            if three_dots_padding == 0 and point_padding ==0:
-                return box
-            l, t, r, b = 0, 0, 0, 0
-            if event_text.endswith('...') or event_text.endswith('…'):
-                r+=three_dots_padding
-            elif event_text.endswith('.'):
-                r+= point_padding
-            box.resize_box(padding=(l, t, r, b), image_size=PIL.size)
-            return box
-
         if isinstance(timestamp, float) or isinstance(timestamp, int):
             timestamp = timedelta(seconds=timestamp)
         if SIZE is None:
@@ -607,7 +559,7 @@ class Video:
             # TODO : faire un dictonnaire de classe
             events_list = [event]
             if not multiline:
-                events_list = splitDialogue(event)
+                events_list = split_dialogue(event)
                 boxes_list = trier_boxes_par_position(
                     resultats_libass.to_singleline_boxes(padding=padding if not use_transparency else (0, 0, 0, 0),
                                                          xy_offset=(smallest_dist_x, smallest_dist_y))
@@ -632,13 +584,16 @@ class Video:
                         f"(here {len(events_list)} lines and {len(boxes_list)} boxes).\n"
                         "This is most likely due to libass automatic line break when the text is too long"
                     )
+            event_style = docCopie.get_event_style(event)
             for i in range(len(events_list)):
-                changed_box = change_box_size(deepcopy(boxes_list[i]), events_list[i].text, PIL.size)
+                line_style = get_line_style(events_list[i].text, event_style, docCopie.styles)
+                drawn_font = context.get_drawn_font(line_style.font, line_style.weight, line_style.slant)
                 
                 dict_event = {
                     "Event": events_list[i],
-                    "Boxes": changed_box,
-                    "baseline_Boxes": None if len(adapted_box_list) <= i else adapted_box_list[i]
+                    "Boxes": deepcopy(boxes_list[i]),
+                    "baseline_Boxes": None if len(adapted_box_list) <= i else adapted_box_list[i],
+                    "style": replace(line_style, font=drawn_font)
                 }
                 event_tuple[1].append(FrameToBoxEvent(**dict_event))
             returnliste.append(eventWithPil(image=event_tuple[0], events=event_tuple[1]))

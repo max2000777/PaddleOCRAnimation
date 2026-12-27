@@ -37,8 +37,9 @@ Le paquet `PaddleOCRAnimation/` produit des données ; l'entraînement se fait d
    est un binding ctypes de **libass, embarquée** dans `libs/linux` et `libs/Windows`. `DocumentPlus` étend la lib
    `ass`.
 2. **Boîtes GT** (`video/Video.py: get_subtitle_boxes`, `video/utilis.py`) : une boîte par ligne. Elle est déduite du
-   canal alpha du rendu libass (`detect_text_line_xyxy`), puis paddée (`padded_box_from_xyxy`). Une variante
-   « baseline » (bord bas incliné) sert uniquement au dataset rec.
+   canal alpha du rendu libass (`detect_text_line_xyxy`), puis paddée (`padded_box_from_xyxy`). Les
+   marges sont en proportion de la hauteur du texte sur les quatre côtés (`padding_to_pixels` dans `sub/box.py`). Une
+   variante « baseline » (bord bas incliné) sert uniquement au dataset rec.
 3. **Génération** (`dataset/create_dataset.py: create_ocr_dataset` → `utilis/create_dataset_utilis.py`) : pour chaque
    instant tiré au hasard, l'outil produit :
    - la frame avec sous-titres ;
@@ -54,12 +55,18 @@ Le paquet `PaddleOCRAnimation/` produit des données ; l'entraînement se fait d
    celui des crops rec. Les mots et la ponctuation propres au français ne sont ajoutés qu'aux pistes `fre`.
 
    La police est remplacée dans 60 % des styles modifiés (`utilis/fonts.py`) : tirage d'un groupe, puis d'une famille parmi
-   celles du dépôt (`libs/fonts/standard`, `stylized`, `decorative`). La chance de chaque groupe se règle avec
+   celles du dépôt (`libs/fonts/standard`, `stylized`, `monospace`, `decorative`). La chance de chaque groupe se règle avec
    `font_group_weights`. N'y mettre que des polices libres, car le dépôt est public (licences dans `libs/fonts/README.md`).
 4. **Formats PaddleOCR** (`dataset/detDataset.py`, `recDataset.py`) :
    - det : `chemin\t[{"transcription": ..., "points": [[x,y]×4]}]` ; la transcription `###` marque une zone à
      ignorer ;
-   - rec : `chemin\ttexte`. `detDataset.to_rec_dataset` découpe les crops rec à partir des boîtes GT.
+   - champs en plus du det, ignorés par PaddleOCR et réservés à nos outils : `baseline_points`, `font` (famille dessinée),
+     `italic` et `bold` (écrits seulement s'ils sont vrais) ;
+   - rec : `chemin\ttexte`, sans autre colonne. `detDataset.to_rec_dataset` découpe les crops rec à partir des boîtes GT.
+     Le nom du crop, `<image det>_<i>`, donne la ligne `i` de l'image det, donc sa police.
+
+   Police, italique et gras viennent de `Video.get_subtitle_boxes`. `sub/line_style.py` applique les balises au style de la
+   ligne, puis `sub/drawn_fonts.py` donne la police choisie par libass, lue dans ses messages (`Context.get_drawn_font`).
 5. **Éval / usage** (`use_paddle/`) : `eval/utilis.py` compare le pipeline `PaddleOCR` (det + rec) au GT :
    - appariement IoU ;
    - CER et WER ;
@@ -81,7 +88,8 @@ Le paquet `PaddleOCRAnimation/` produit des données ; l'entraînement se fait d
   remplacent `MakeShrinkMap` / `MakeBorderMap`. Le kernel est calculé pour que l'unclip 1.5 de l'inférence restitue
   exactement la boîte GT. Avec un `shrink_ratio` fixe de 0.4, une ligne longue revient environ 25 % de sa hauteur trop
   courte à chaque bout. Conséquence : **la boîte GT est la boîte que le modèle sortira**, donc la convention de padding
-  des boîtes compte directement.
+  des boîtes compte directement. Elle est plus large à droite (0,3 fois la hauteur contre 0,1) pour toutes les lignes, car le
+  rec a besoin de cette place pour lire les « ... » finaux (mesures dans `NOTES.md`).
   - Installation : copier le fichier dans `<PaddleOCR>/ppocr/data/imaug/`, puis ajouter
     `from .make_unclip_calibrated_map import MakeShrinkMapUnclip, MakeBorderMapUnclip` dans son `__init__.py`.
   - `unclip_ratio` est défini une seule fois (ancre YAML dans `PostProcess`).
@@ -127,7 +135,7 @@ python -m pytest tests/sub_test.py::test_sort_event
 
 **Créer un dataset** avec `notebooks/01_create_dataset.ipynb`, ou en Python :
 ```python
-create_ocr_dataset(main_mkv_path=..., dataset_path=..., padding=0.1, p_timing=0.01, secondary_languages={'eng': 0.15})
+create_ocr_dataset(main_mkv_path=..., dataset_path=..., p_timing=0.01, secondary_languages={'eng': 0.15})
 ```
 Un appel pour le train et un pour le test, avec des séries différentes (voir `NOTES.md`). Dans un script, placer l'appel
 sous `if __name__ == '__main__':`, car chaque épisode est traité dans un nouveau processus. Sans `dataset_path`,

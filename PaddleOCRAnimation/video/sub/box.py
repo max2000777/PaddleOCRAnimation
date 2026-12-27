@@ -2,6 +2,41 @@ import PIL.Image as PILIMAGE
 from PIL import ImageDraw
 from random import randint
 
+Padding = tuple[int, int, int, int] | tuple[float, float, float, float] | float
+
+# More space on the right: the recognition needs it to read all the dots of a final "..."
+DEFAULT_PADDING = (0.1, 0.1, 0.3, 0.1)
+
+
+def padding_to_pixels(padding: Padding, line_height: int) -> tuple[int, int, int, int]:
+    """Convert the padding of a text box to pixels.
+
+    Ratios are always relative to the height of the text, also on the left and right sides: the
+    recognition resizes every line to the same height, so the space it needs does not depend on the
+    length of the text.
+
+    Args:
+        padding (Padding): (left, top, right, bottom), either four `int` (pixels) or four `float`
+            (ratios between 0 and 1). A single `float` is a ratio used on the four sides.
+        line_height (int): Height of the text box without padding, in pixels.
+
+    Returns:
+        tuple[int, int, int, int]: (left, top, right, bottom), in pixels.
+
+    Raises:
+        ValueError: If `padding` has another format, or a ratio is not between 0 and 1.
+    """
+    sides = (padding,) * 4 if isinstance(padding, float) else padding
+    if isinstance(sides, tuple) and len(sides) == 4:
+        if all(isinstance(side, int) for side in sides):
+            return sides
+        if all(isinstance(side, float) and 0 <= side <= 1 for side in sides):
+            return tuple(round(line_height * side) for side in sides)
+    raise ValueError(
+        "padding should be a ratio between 0 and 1, or (left, top, right, bottom) "
+        f"with four int (pixels) or four ratios, here {padding}"
+    )
+
 
 class Box:
     """
@@ -82,12 +117,13 @@ class Box:
         self.bas_gauche = [max(self.bas_gauche[0]+padding_left, 0), max(self.bas_gauche[1]+padding_top, 0)]
 
         if image_size is not None:
+            # each corner on its own, because the bottom side can be slanted (baseline boxes)
             if (padding[2]<0): 
-                self.bas_droit[0] = min(self.bas_droit[0], image_size[0])
-                self.haut_droit[0] = self.bas_droit[0]
+                for corner in (self.haut_droit, self.bas_droit):
+                    corner[0] = min(corner[0], image_size[0])
             if (padding[3]<0):
-                self.bas_droit[1] = min(self.bas_droit[1], image_size[1])
-                self.bas_gauche[1] = self.bas_droit[1]
+                for corner in (self.bas_droit, self.bas_gauche):
+                    corner[1] = min(corner[1], image_size[1])
         self.full_box = [
             self.haut_gauche,
             self.haut_droit,
@@ -100,37 +136,6 @@ class Box:
         if self.bas_droit[1] <= self.haut_droit[1]:
                 self.full_box = [[0, 0], [0, 0], [0, 0], [0, 0]]
     
-    def resize_box(
-            self, padding:tuple[int, int, int, int],
-            image_size: tuple[int, int] | None = None
-        ):
-        left, top, right, bottom = padding
-        self.haut_gauche[0] -= left
-        self.haut_gauche[1] -= top
-
-        self.haut_droit[0] += right
-        self.haut_droit[1] -= top
-
-        self.bas_droit[0] += right
-        self.bas_droit[1] += bottom
-
-        self.bas_gauche[0] -= left
-        self.bas_gauche[1] += bottom
-
-        if image_size is not None:
-            w, h = image_size
-            for p in (self.haut_gauche, self.haut_droit, self.bas_droit, self.bas_gauche):
-                p[0] = min(p[0], w)
-                p[1] = min(p[1], h)
-        
-        self.full_box = [
-            self.haut_gauche,
-            self.haut_droit,
-            self.bas_droit,
-            self.bas_gauche
-        ]
-
-
     def resize(self, scale: float):
         """Resizes the box coordinates by a given scale factor.
 

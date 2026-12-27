@@ -7,6 +7,7 @@ from .utilis.create_dataset_utilis import (
 )
 from .utilis.fonts import check_font_group_weights
 from .utilis.languages import check_secondary_languages, language_from_image_name, plan_languages
+from ..video.sub.box import DEFAULT_PADDING, Padding, padding_to_pixels
 from .utilis.isolated_process import LOG_FILE, configure_logging, run_in_new_process, stop_running_processes
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -150,7 +151,7 @@ def create_ocr_dataset(
         multiline: bool = False,
         use_transparency: bool = True,
         p_timing: float = 0.005,
-        padding: tuple[int, int, int, int] | tuple[float, float, float, float] | float = (0.005, 0.1, 0.005, 0.1),
+        padding: Padding = DEFAULT_PADDING,
         logging_level: Literal['INFO', 'DEBUG', 'WARNING', 'CRITICAL', 'ERROR'] = 'INFO',
         ass_log_level: Literal['INFO', 'DEBUG', 'WARNING', 'CRITICAL', 'ERROR'] | None = 'DEBUG',
         split_text_nontext_datasets_txt: bool = True,
@@ -210,8 +211,10 @@ def create_ocr_dataset(
             Probability parameter controlling the number of selected timings over one
             video duration. Roughly corresponds to a sampling ratio.
             Defaults to `0.005`.
-        padding (tuple):
-            TODO
+        padding (Padding, optional):
+            Space around the text boxes (left, top, right, bottom), in ratios of the text height or in
+            pixels (see `padding_to_pixels`). A single ratio is used on the four sides. The detection
+            learns exactly this box. Defaults to `DEFAULT_PADDING`.
         logging_level (Literal, optional):
             The logging level of the log file. By default `INFO`.
         ass_log_level (Literal | None): 
@@ -283,6 +286,7 @@ def create_ocr_dataset(
     check_secondary_languages(preferd_sub_language, secondary_languages)
     if font_group_weights:
         check_font_group_weights(font_group_weights)
+    padding_to_pixels(padding, line_height=1)  # raises an error if the format is wrong
 
     main_mkv_path, image_save_path, no_text_image_save_path, test_image_save_path, test_no_text_image_save_path, dataset_path, attachement_path, extracted_sub_path = path_check(
         main_mkv_path=main_mkv_path, 

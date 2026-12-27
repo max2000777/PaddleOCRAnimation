@@ -87,6 +87,7 @@ def test_parallel_videos_give_a_complete_dataset(videos, tmp_path):
         width, height = Image.open(images_dir / image).size
         assert boxes
         assert all(0 <= x <= width and 0 <= y <= height for box in boxes for x, y in box['points'])
+        assert all(box['font'] for box in boxes)  # found in the process of the video
 
 
 def test_failed_video_does_not_stop_the_others(videos, tmp_path, monkeypatch):

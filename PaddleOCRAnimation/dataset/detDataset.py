@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 import warnings
 import random
+from concurrent.futures import ThreadPoolExecutor
 from numpy.random import normal
 from collections import Counter
 environ["PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK"] = "1"
@@ -22,11 +23,13 @@ def calculate_padding(
                     p: float = 0.35, 
                     padding_values: list[int]=[11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, -1, -2, -3], 
                     weights: list[int] =      [ 1,  1,  3, 4, 5, 7, 8, 8, 6, 4, 2,  2,  3,  1], 
-                    negative: bool = False
+                    negative: bool = False,
+                    rng: random.Random | None = None
             ):
-                if random.random() > p:
+                rng = random if rng is None else rng
+                if rng.random() > p:
                     return 0
-                padding = random.choices(padding_values, weights=weights, k=1)[0]
+                padding = rng.choices(padding_values, weights=weights, k=1)[0]
                 return padding if not negative else - padding
                 
 class paddleDataset:
@@ -365,6 +368,7 @@ class detDataset(paddleDataset):
 
         def randomize__each_point(
                 box: list[list[int]],
+                rng: random.Random,
                 img_shape: tuple[int, int, int] | None = None,
                 p_random_padding: float = 0.25
             )-> list[list[int]]:
@@ -376,17 +380,17 @@ class detDataset(paddleDataset):
             padding_values = [5, 4, 3, 2, 1, -1, -2, -3, -4]
             weights =        [1, 3, 4, 3, 2,  2,  3,  2,  1]
 
-            top_left[0] += calculate_padding(negative=True, p=p_random_padding, padding_values=padding_values, weights=weights)
-            top_left[1] += calculate_padding(negative=True, p=p_random_padding, padding_values=padding_values, weights=weights)
+            top_left[0] += calculate_padding(negative=True, p=p_random_padding, padding_values=padding_values, weights=weights, rng=rng)
+            top_left[1] += calculate_padding(negative=True, p=p_random_padding, padding_values=padding_values, weights=weights, rng=rng)
 
-            top_right[0] += calculate_padding(p=p_random_padding, padding_values=padding_values, weights=weights)
-            top_right[1] += calculate_padding(negative=True, p=p_random_padding, padding_values=padding_values, weights=weights)
+            top_right[0] += calculate_padding(p=p_random_padding, padding_values=padding_values, weights=weights, rng=rng)
+            top_right[1] += calculate_padding(negative=True, p=p_random_padding, padding_values=padding_values, weights=weights, rng=rng)
 
-            bottom_right[0] += calculate_padding(p=p_random_padding, padding_values=padding_values, weights=weights)
-            bottom_right[1] += calculate_padding(p=p_random_padding, padding_values=padding_values, weights=weights)
+            bottom_right[0] += calculate_padding(p=p_random_padding, padding_values=padding_values, weights=weights, rng=rng)
+            bottom_right[1] += calculate_padding(p=p_random_padding, padding_values=padding_values, weights=weights, rng=rng)
 
-            bottom_left[0] += calculate_padding(negative=True, p=p_random_padding, padding_values=padding_values, weights=weights)
-            bottom_left[1] += calculate_padding(p=p_random_padding, padding_values=padding_values, weights=weights)
+            bottom_left[0] += calculate_padding(negative=True, p=p_random_padding, padding_values=padding_values, weights=weights, rng=rng)
+            bottom_left[1] += calculate_padding(p=p_random_padding, padding_values=padding_values, weights=weights, rng=rng)
 
             if img_shape is not None: 
                 h, w, _ = img_shape
@@ -414,6 +418,7 @@ class detDataset(paddleDataset):
 
         def randomize_padding_each_side(
             box: list[list[int]],
+            rng: random.Random,
             img_shape: tuple[int, int, int] | None = None,
             p_side: float = 0.8
         ) -> list[list[int]]:
@@ -426,7 +431,7 @@ class detDataset(paddleDataset):
                 ((1, 0), (2, 0), False),
                 ((2, 1), (3, 1), False),
             ]:
-                padding = calculate_padding(p=p_side, negative=negative)
+                padding = calculate_padding(p=p_side, negative=negative, rng=rng)
                 new_box[i1][j1] += padding
                 new_box[i2][j2] += padding
             if img_shape is not None: 
@@ -452,18 +457,18 @@ class detDataset(paddleDataset):
             return new_box
         
         def simulate_tilt(
-                box:list[list[int]], p_tilt: float=0.1,
+                box:list[list[int]], rng: random.Random, p_tilt: float=0.1,
                 img_shape: tuple[int, int, int] = (99999, 99999, 0),
             )-> list[list[int]]:
-            if random.random() > 0.2:
+            if rng.random() > 0.2:
                 return box
             h, w= img_shape[:2]
             new_box = [pt[:] for pt in box]
-            negative = random.random() >0.5
+            negative = rng.random() >0.5
             padding_values = [1, 2, 3, 4]
             weights =        [3, 4, 3, 1]
 
-            padding = calculate_padding(p=p_tilt, padding_values=padding_values, weights=weights, negative=negative)
+            padding = calculate_padding(p=p_tilt, padding_values=padding_values, weights=weights, negative=negative, rng=rng)
 
             new_box[0][1] = max(0, new_box[0][1]+padding)
             new_box[3][1] = min(h, new_box[3][1]+ padding)
@@ -490,38 +495,31 @@ class detDataset(paddleDataset):
         im_reader= ReadImage(format="BGR")
 
         existing_images = [image for image in self.images if image.get('image_path', None) not in images_not_exist]
-        
 
-        for image in tqdm(existing_images, desc="Images creation"):
+        def is_usable(annotation: dict) -> bool:
+            text = annotation['transcription']
+            return text != '###' and min_text_length <= len(text) <= max_text_length
 
+        def save_crops(image: dict, rng: random.Random) -> list[tuple[str, str]]:
+            """Save the crops of one image. Returns the label file and the label line of each crop."""
+            labels = []
             img = im_reader([join(dirname(self.path), image['image_path'])])[0]
+            name, extension = splitext(basename(image['image_path']))
 
-            for i, annotation in enumerate(image.get('annotations', [])):
-                if annotation['transcription'] == '###' or len(annotation['transcription']) > max_text_length or len(annotation['transcription']) < min_text_length:
+            for i, annotation in enumerate(image['annotations']):
+                if not is_usable(annotation):
                     continue
 
                 if 'points' not in annotation:
                     raise ValueError("'points' not present in dict")
-                
-                if 'baseline_points' in annotation and random.random() < baseline_p:
-                    points=[
-                        randomize__each_point(
-                            randomize_padding_each_side(
-                                annotation['baseline_points'], img_shape = img.shape
-                            ), img_shape=img.shape
-                        )
-                    ]
-                else: 
-                    points = [
-                        randomize__each_point(
-                            simulate_tilt(
-                                randomize_padding_each_side(
-                                    box=annotation['points'],
-                                    img_shape = img.shape
-                                ), img_shape=img.shape
-                            )
-                        )
-                    ]
+
+                if 'baseline_points' in annotation and rng.random() < baseline_p:
+                    box = randomize_padding_each_side(annotation['baseline_points'], rng, img_shape=img.shape)
+                    points = [randomize__each_point(box, rng, img_shape=img.shape)]
+                else:
+                    box = randomize_padding_each_side(annotation['points'], rng, img_shape=img.shape)
+                    box = simulate_tilt(box, rng, img_shape=img.shape)
+                    points = [randomize__each_point(box, rng)]
                 try:
                     crop = crop_maker(img, points)
                     crop = PILImage.fromarray(np.ascontiguousarray(crop[0][..., ::-1])) # BGR -> RGB
@@ -529,28 +527,38 @@ class detDataset(paddleDataset):
                     print(f'error for {basename(image["image_path"])}: {e}')
                     continue
 
-                test = random.random()> traintestsplit if traintestsplit is not None else False
+                test = rng.random() > traintestsplit if traintestsplit is not None else False
                 temp_foldername = test_images_folder_path if test else images_folder_path
                 temp_txtname = test_txt_name if test else txt_name
-                rel_path = join(
-                    temp_foldername,
-                    f"{splitext(basename(image['image_path']))[0]}_{i}{splitext(basename(image['image_path']))[1]}"
-                ) if temp_foldername is not None else f"{splitext(basename(image['image_path']))[0]}_{i}{splitext(basename(image['image_path']))[1]}"
 
-                text = annotation['transcription']
-                text = re.sub(r'\{.*?\}', '', text)
-                temp_image_path=join(dirname(self.path), rel_path)
+                text = re.sub(r'\{.*?\}', '', annotation['transcription'])
+                temp_image_path = join(dirname(self.path), temp_foldername, f'{name}_{i}{extension}')
                 try:
                     crop.save(temp_image_path)
                 except SystemError as e:
                     print(f'error for {basename(image["image_path"])}: {e}')
                     continue
-                else:
-                    rec_text =f"{Path(temp_image_path).resolve().relative_to(Path(temp_txtname).resolve().parent).as_posix()}\t{text}\n"
-                
-                with open(join(dirname(self.path), temp_txtname), 'a', encoding="utf-8") as f:
-                    f.write(rec_text)
-    
+                crop_path = Path(temp_image_path).resolve().relative_to(Path(temp_txtname).resolve().parent)
+                labels.append((temp_txtname, f'{crop_path.as_posix()}\t{text}\n'))
+            return labels
+
+        # Opening an image takes much longer than cutting its crops: skip the images without any usable line
+        usable_images = [image for image in existing_images if any(map(is_usable, image.get('annotations', [])))]
+        # One generator per image, so the draws do not depend on the order in which the threads run
+        generators = [random.Random(random.getrandbits(64)) for _ in usable_images]
+
+        # Threads are enough: OpenCV and Pillow release the GIL while they decode and encode the images
+        with ThreadPoolExecutor() as executor:
+            crops = list(tqdm(
+                executor.map(save_crops, usable_images, generators), total=len(usable_images), desc="Images creation"
+            ))
+
+        # Written at the end, so an interrupted run does not leave a label file that looks complete
+        for path in dict.fromkeys((txt_name, test_txt_name)):
+            labels = [label for image_labels in crops for label_path, label in image_labels if label_path == path]
+            if labels:
+                with open(join(dirname(self.path), path), 'a', encoding="utf-8") as f:
+                    f.writelines(labels)
 
     def save_no_text_for_paddle(self, path: str | Path) -> int:
         """Write the images without text in a label file that PaddleOCR really uses for training.

@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 FONTS_DIR = Path(__file__).resolve().parents[2] / 'libs' / 'fonts'
 
 # Chance of each group when a font is drawn. Inside a group, all the families have the same chance.
-FONT_GROUP_WEIGHTS = {'standard': 0.80, 'stylized': 0.17, 'decorative': 0.03}
+FONT_GROUP_WEIGHTS = {'standard': 0.76, 'stylized': 0.17, 'monospace': 0.04, 'decorative': 0.03}
 
 # A font file must be able to draw all of these to be used
 # "€" is left out on purpose: many display fonts lack it, and libass draws it with a fallback font

@@ -9,7 +9,7 @@ import logging
 import json
 from platform import system
 from .DocumentPlus import DocumentPlus, split_dialogue
-from .RendererClean import Box
+from .box import Padding
 from ..Video import eventWithPil, FrameToBoxEvent, eventWithPilList, padded_box_from_xyxy
 from...dataset.utilis.disturb import simulate_CreateDoubleBorder
 from ...dataset.utilis.color_isolation import isolate_event
@@ -190,33 +190,43 @@ def xml_index_to_json_index(path_to_folder: Path | str, rounding: int = 3) -> di
 
 
 
-def crop_png_image(img: Image.Image) -> Image.Image:
-    alpha = img.convert("RGBA").getchannel('A')
-    bbox = alpha.getbbox()
-
+def random_crop_area(img: Image.Image) -> tuple[int, int, int, int]:
+    """Return an area (left, top, right, bottom) of the image that ends a few pixels around the text."""
+    bbox = img.convert("RGBA").getchannel('A').getbbox()
     if not bbox:
         raise ValueError('The image is fully transparent')
-    
+
     margin = random.choices([ 1, 2, 3, 4, 5, 6, 7, 8, 9],
                             [10, 3, 4, 5, 4, 3, 2, 1, 1])[0]
     left, upper, right, lower = bbox
+    return max(0, left - margin), max(0, upper - margin), min(img.width, right + margin), min(img.height, lower + margin)
 
-    left = max(0, left - margin)
-    upper = max(0, upper - margin)
-    right = min(img.width, right + margin)
-    lower = min(img.height, lower + margin)
 
-    cropped = img.crop((left, upper, right, lower))
+def crop_and_add_border(event: eventWithPil, p_crop: float, p_border: float, border_size: int = 10) -> None:
+    """Randomly crop a small image around its text, then add the border of Subtitle Edit, in place.
 
-    return cropped
-    
+    The border gives back the space that the crop removed around the text. The boxes, computed on the
+    whole image, are therefore moved only once: they keep their padding over the border.
+
+    Args:
+        event (eventWithPil): Whole subtitle image, with its boxes.
+        p_crop (float): Probability of cropping the image.
+        p_border (float): Probability of adding the border.
+        border_size (int, optional): Size of each of the two borders, in pixels. Defaults to 10.
+    """
+    width, height = event.image.size
+    left, top, right, bottom = random_crop_area(event.image) if random.random() < p_crop else (0, 0, width, height)
+    image, border = event.image.crop((left, top, right, bottom)), 0
+    if random.random() < p_border:
+        image, border = simulate_CreateDoubleBorder(image, borderSize=border_size), border_size * 2
+    event.replace_image(image, padding=(border - left, border - top, right + border - width, bottom + border - height))
 
 
 def vobsubpng_to_eventWithPilList(
         path_to_vobsubpng_folder: str | Path,
         path_to_sub: str | Path, 
         multiline: bool = True,
-        padding: tuple[int,int,int,int] | tuple[float,float,float,float] | float = (7,2,3,1),
+        padding: Padding = (7,2,3,1),
         p_CreateDoubleBorder: float = 0.4,
         p_crop_png: float = 0.6,
         p_isolated_colors: float = 0.25,
@@ -242,7 +252,10 @@ def vobsubpng_to_eventWithPilList(
             to one detected box set). If False, split the matched event into multiple
             line events and align them with detected boxes.
         padding: Padding applied to each detected bounding box (clamped to image bounds):
-            (left, top, right, bottom) in pixels, or ratios as in `padded_box_from_xyxy`.
+            (left, top, right, bottom) in pixels, or in ratios of the text height (see `padding_to_pixels`).
+        p_CreateDoubleBorder: Probability of adding the border of Subtitle Edit around the image.
+        p_crop_png: Probability of cropping the image around the text. The space of the border still
+            counts for the padding, see `crop_and_add_border`.
         p_isolated_colors: Probability of turning an image in black on white, as the batch conversion
             of Subtitle Edit does. An image that would lose a part of its text is not changed.
 
@@ -265,22 +278,6 @@ def vobsubpng_to_eventWithPilList(
         - If multiple subtitle events share the same start time, alignment can be ambiguous.
         - PNGs whose paths are missing from the index or missing on disk are skipped (warning).
     """
-    def dynamic_padding(
-            event_text: str, padding: tuple[int, int, int, int] | tuple[float, float, float, float] | float,
-            three_dots_padding: int = 0, point_padding: int = 0
-        ):
-        if three_dots_padding==0 and point_padding ==0:
-            return padding
-        if isinstance(padding, float) or any(isinstance(p, float) for p in padding):
-            return padding # ratios, the extra pixels cannot be added to them
-        l, t, r, b = padding
-        if event_text.endswith('...') or event_text.endswith('…'):
-            r += three_dots_padding
-        elif event_text.endswith('.'):
-            r+= point_padding
-        
-        return (l, t, r, b)
-
     if isinstance(path_to_vobsubpng_folder, str):
         path_to_vobsubpng_folder = Path(path_to_vobsubpng_folder)
     if isinstance(path_to_sub, str):
@@ -329,9 +326,7 @@ def vobsubpng_to_eventWithPilList(
             continue
 
         sub_image = Image.open(sub_image_path)
-        if random.random() < p_crop_png:
-            sub_image = crop_png_image(sub_image)
-        elif sub['size'][0] != sub_image.size[0] or sub['size'][1] != sub_image.size[1]:
+        if sub['size'][0] != sub_image.size[0] or sub['size'][1] != sub_image.size[1]:
             logger.warning(f"The size of the sub n{i} in the index ({sub['size']}) is not the same as the real size ({sub_image.size})")
         
         # Here we need to find the event corresponding to the image
@@ -368,29 +363,16 @@ def vobsubpng_to_eventWithPilList(
             continue
         event_list: list[FrameToBoxEvent] = []
         for j, bbox in enumerate(boxes):
-            d_padding = dynamic_padding(
-                corresponding_event[j].text, padding=padding, 
-                three_dots_padding=3, point_padding=2
-            )
-            b = padded_box_from_xyxy(bbox, sub_image.size, d_padding)
+            b = padded_box_from_xyxy(bbox, sub_image.size, padding)
             # a copy, because the same box is returned when there is nothing to adjust: it would be moved twice
             baseline_b = adjust_box_to_baseline(sub_image, box=deepcopy(b)) if multiline == False else None
             event_list.append(FrameToBoxEvent(Event=corresponding_event[j], Boxes=b, baseline_Boxes=baseline_b))
         
-        if random.random() < p_isolated_colors:
-            isolated = isolate_event(eventWithPil(image=sub_image, events=event_list))
-            if isolated is not None:
-                event_with_pil_list.append(isolated)
-                continue
-
-        if random.random() < p_CreateDoubleBorder:
-            border_size = 10
-            sub_image = simulate_CreateDoubleBorder(sub_image, borderSize=border_size)
-            for sub in event_list:
-                sub.Boxes.add_padding((border_size*2, border_size*2, border_size*2, border_size*2))
-                if sub.baseline_Boxes is not None and sub.baseline_Boxes is not sub.Boxes:
-                    sub.baseline_Boxes.add_padding((border_size*2, border_size*2, border_size*2, border_size*2))
-        event_with_pil_list.append(eventWithPil(image=sub_image, events=event_list))
+        event_with_pil = eventWithPil(image=sub_image, events=event_list)
+        isolated = isolate_event(event_with_pil) if random.random() < p_isolated_colors else None
+        if isolated is None:
+            crop_and_add_border(event_with_pil, p_crop=p_crop_png, p_border=p_CreateDoubleBorder)
+        event_with_pil_list.append(event_with_pil)
             
     return eventWithPilList(event_with_pil_list)
         
@@ -406,7 +388,7 @@ def vobsubpng_to_dataset(
         dataset_txt: str | Path | None = None,
         test_dataset_txt: str | Path | None = None,
         multiline: bool = True,
-        padding: tuple[int,int,int,int] | float = (1, 1, 1, 1),
+        padding: Padding = (1, 1, 1, 1),
         format: Literal['PaddleOCR'] = 'PaddleOCR',
         weight: int = 1,
         
@@ -439,8 +421,9 @@ def vobsubpng_to_dataset(
         multiline (bool, optional): 
             If True, treat multiline subtitles as a single text block.
             If False, split them into separate text boxes per line.
-        padding (tuple[int,int,int,int], optional): 
-            Padding (left, top, right, bottom) to apply around detected bounding boxes.
+        padding (Padding, optional): 
+            Padding (left, top, right, bottom) to apply around detected bounding boxes, in pixels or in
+            ratios of the text height (see `padding_to_pixels`).
         format (Literal['PaddleOCR'], optional): 
             Output format for the dataset annotations. Currently supports 'PaddleOCR' only.
         weight (int, optional): 

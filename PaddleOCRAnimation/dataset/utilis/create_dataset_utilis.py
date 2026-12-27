@@ -22,7 +22,7 @@ from collections import Counter
 from dataclasses import dataclass
 import threading
 import random
-from ...video.sub.box import Box
+from ...video.sub.box import Box, DEFAULT_PADDING, Padding
 from copy import deepcopy
 import re
 
@@ -314,7 +314,7 @@ def dataset_metadata_before(
         preferd_sub_language: str,
         save_format: str,
         multiline: bool,
-        padding: tuple | float,
+        padding: Padding,
         secondary_languages: Mapping[str, float] | None = None,
         font_group_weights: Mapping[str, float] | None = None
 
@@ -465,7 +465,7 @@ def timing_to_dataset(
         test_image_save_path: str | Path, test_no_text_image_save_path: str | Path,
         dataset_path: str | Path,
         image_save_path: str | Path, multiline: bool = False,
-        padding: tuple[int, int, int, int] | tuple[float, float, float, float] | float = (0.005, 0.1, 0.005, 0.1),
+        padding: Padding = DEFAULT_PADDING,
         dominant_style: str = 'Default',
         use_transparency: bool = True,
         train_test_split: float | None = None,
@@ -492,7 +492,7 @@ def timing_to_dataset(
         dataset_path (str | Path): Root dataset directory (used for relative paths).
         image_save_path (str | Path): Directory for frames with subtitles.
         multiline (bool, optional): Whether multiline subtitle rendering is allowed (a sub is an event). Defaults to `False`, a line is an event.
-        padding (tuple, optional): TODO,
+        padding (Padding, optional): Space around the text boxes (see `padding_to_pixels`).
         dominant_style (str, optional): The default style of the document (most often the one used by most events)
         use_transparency (bool, optional): TODO
         language (str, optional): Language of the track, which decides the words that can be added to
@@ -651,7 +651,7 @@ def video_to_dataset(
         test_no_text_image_save_path:str|Path,
         dataset_path: str | Path,
         preferd_sub_language: str = 'fre', p_timing: float = 0.005,
-        padding: tuple[int, int, int, int] | tuple[float, float, float, float] | float = (0.01, 0.1, 0.01, 0.1),
+        padding: Padding = DEFAULT_PADDING,
         multiline: bool = False,
         use_transparency: bool = True,
         train_test_split: float | None = None,
@@ -696,8 +696,8 @@ def video_to_dataset(
             Probability parameter controlling the number of selected timings over the
             video duration. Roughly corresponds to a sampling ratio.
             Defaults to `0.005`.
-        padding (tuple, optional):
-            TODO
+        padding (Padding, optional):
+            Space around the text boxes (see `padding_to_pixels`). Defaults to `DEFAULT_PADDING`.
         multiline (bool, optional):
             If one event (detection box) can contain multiple text lines. If `False`, one box 
             will contain maximum one line. Default to `False`.

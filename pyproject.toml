@@ -13,7 +13,7 @@ requires-python = ">=3.7"
 dependencies = ["opencv-python",
                 "ass",
                 "Pillow",
-                "matplotlib",
+                "matplotlib>=3.11",
                 "numpy",
                 "tqdm",
                 "pandas",

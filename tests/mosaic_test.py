@@ -68,6 +68,19 @@ def test_mosaics_match_their_labels(dataset, tmp_path):
         assert colors in ({(True, False, False)}, {(False, True, False)})
 
 
+def test_mosaics_keep_the_look_of_the_lines(dataset, tmp_path):
+    for image in dataset.images:
+        for line in image['annotations']:
+            line |= {'font': 'Arial', 'italic': True, 'baseline_points': line['points']}
+    dataset.to_mosaic_dataset(count=2)
+
+    mosaics = detDataset.make_dataset(str(tmp_path / 'mosaics.txt'))
+    for mosaic in mosaics.images:
+        for line in mosaic['annotations']:
+            assert line.keys() == {'transcription', 'points', 'font', 'italic'}
+            assert (line['font'], line['italic']) == ('Arial', True)
+
+
 def test_mosaics_are_reproducible_and_never_replaced(dataset, tmp_path):
     dataset.to_mosaic_dataset(count=3, name='first', seed=1)
     dataset.to_mosaic_dataset(count=3, name='second', seed=1)

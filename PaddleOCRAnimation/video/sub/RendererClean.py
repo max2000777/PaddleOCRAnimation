@@ -1,5 +1,6 @@
 import ctypes
 import ctypes.util
+import os
 
 from collections import Counter
 
@@ -13,13 +14,16 @@ from functools import cached_property
 
 from os.path import join, dirname, abspath, basename
 
+from pathlib import Path
+
 from platform import system
 
 import numpy as np
 
-from typing import Iterator, Tuple, ClassVar
+from typing import Callable, Iterator, Tuple, ClassVar
 
-from .box import Box
+from .box import Box, Padding, padding_to_pixels
+from .drawn_fonts import DrawnFonts
 import importlib.resources
 
 
@@ -161,7 +165,7 @@ class Image(ctypes.Structure):
 
     def to_box(
             self, 
-            padding: tuple[int, int, int, int] | tuple[float, float, float, float] | float = (0, 0, 0, 0),
+            padding: Padding = (0, 0, 0, 0),
             xy_offset: tuple[int, int] = (0,0)
         ) -> Box:
         """
@@ -172,9 +176,9 @@ class Image(ctypes.Structure):
         agrandissement (`padding`) pour ajuster la position et la taille de la box.
 
         Args:
-            padding (tuple[int, int, int, int]): 
-                Marges supplémentaires à appliquer sur chaque bord de la boîte.
-                Si int en pixels si float en pourcentage.
+            padding (Padding): 
+                Marges supplémentaires à appliquer sur chaque bord de la boîte, en pixels
+                ou en proportion de la hauteur (voir `padding_to_pixels`),
                 sous la forme (gauche, haut, droite, bas).  
                 Par défaut, aucun padding n'est appliqué `(0, 0, 0, 0)`.
             
@@ -195,12 +199,7 @@ class Image(ctypes.Structure):
         y1 = self.dst_y - xy_offset[1]
         y2 = y1 + self.h
 
-        if type(padding) == tuple and all([(isinstance(p, float) or p ==0 or p==1) for p in padding]) and all([0<=p<=1 for p in padding]):
-            padding= (int(padding[0]*self.w), int(padding[1]*self.h), int(padding[2]*self.w), int(padding[3]*self.h))
-        elif type(padding) == float and 0< padding < 1:
-            padding = (int(padding*self.h), int(padding*self.h), int(padding*self.h), int(padding*self.h))
-        elif not (type(padding) == tuple and all([isinstance(p, int) for p in padding])): 
-            raise ValueError("padding problem")
+        padding = padding_to_pixels(padding, line_height=self.h)
 
         box = Box(
             [max(x1 - padding[0], 0), max(y1 - padding[1], 0)],
@@ -318,14 +317,14 @@ class ImageSequence(object):
         return base
 
     def to_box(
-            self, padding: tuple[int, int, int, int] | tuple[float, float, float, float] | float = (0, 0, 0, 0),
+            self, padding: Padding = (0, 0, 0, 0),
             xy_offset: tuple[int, int] = (0,0),
         ) -> Box:
         """
         Calcule la boîte englobante (bounding box) de toutes les images de la séquence.
         Args:
-            padding (tuple): permet d'agrendir la boite
-                (droite, haute, gauche, bas), par défaut aucun padding.
+            padding (Padding): permet d'agrandir la boite (gauche, haut, droite, bas), par défaut aucun
+                padding (voir `padding_to_pixels`).
 
         Returns:
             Box: Objet Box représentant la boîte englobante de la séquence,
@@ -349,14 +348,7 @@ class ImageSequence(object):
 
             y2 = max(y2, fullBox[2][1], fullBox[3][1])
         
-        w, h = x2 - x1, y2 - y1
-        if isinstance(padding, float):
-            padding = (int(padding*h), int(padding*h), int(padding*h), int(padding*h))
-        elif isinstance(padding, tuple) and all([(isinstance(p, float)) for p in padding]) and all([0<p<1 for p in padding]):
-            padding= (int(padding[0]*w), int(padding[1]*h), int(padding[2]*w), int(padding[3]*h))
-        elif not (isinstance(padding, tuple) and all([(isinstance(p, int)) for p in padding])):
-            raise ValueError('padding problem')
-            
+        padding = padding_to_pixels(padding, line_height=y2 - y1)
 
         return Box(
             [max(x1 - padding[0], 0), max(y1 - padding[1], 0)], 
@@ -367,14 +359,14 @@ class ImageSequence(object):
         )
 
     def to_singleline_boxes(
-            self, padding: tuple[int, int, int, int] | tuple[float, float, float, float] | float = (0, 0, 0, 0),
+            self, padding: Padding = (0, 0, 0, 0),
             xy_offset: tuple[int, int] = (0,0)
         ) -> list[Box]:
         """
         Calcule les boites de toutes les images de la séquences, une boite par ligne.
         Args:
-            padding (tuple[int, int, int, int]): permet d'agrendir la boite. si int en pixel si float en pourcentage.
-                (droite, haute, gauche, bas), par défaut aucun padding.
+            padding (Padding): permet d'agrandir la boite (gauche, haut, droite, bas), par défaut aucun
+                padding (voir `padding_to_pixels`).
 
         Returns:
             list[Box]: Une liste de boite (toute de types character).
@@ -410,6 +402,35 @@ def _make_libass_property(name, types):
     return property(getter, _make_libass_setter(name, types))
 
 
+# Arguments: level, format string, its values (a `va_list`), and a pointer chosen by the caller
+_MessageCallback = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p)
+
+# The Windows C library only has the name with an underscore
+_vsnprintf = _libc._vsnprintf if system == "Windows" else _libc.vsnprintf
+_vsnprintf.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_void_p]
+
+# libass only prints the messages up to this level (information), the next ones are for its developers
+_MAX_MESSAGE_LEVEL = 4
+_MESSAGE_SIZE = 4096
+_STDERR = 2
+
+
+def _make_message_callback(read_message: Callable[[str], None]) -> _MessageCallback:
+    """Create a libass callback that gives each message to a function.
+
+    It takes the place of the default one of libass, so it also prints the messages in the same way.
+    """
+    def callback(level, template, values, _):
+        if level > _MAX_MESSAGE_LEVEL:
+            return
+        buffer = ctypes.create_string_buffer(_MESSAGE_SIZE)
+        _vsnprintf(buffer, _MESSAGE_SIZE - 1, template, values)
+        os.write(_STDERR, b"[ass] " + buffer.value + b"\n")
+        read_message(buffer.value.decode("utf-8", errors="replace"))
+
+    return _MessageCallback(callback)
+
+
 class Context(ctypes.Structure):
     def __new__(self) -> 'Context':
         return _libass.ass_library_init().contents
@@ -421,6 +442,13 @@ class Context(ctypes.Structure):
 
         if not ctypes.byref(self):
             raise RuntimeError("could not initialize libass")
+
+        self._drawn_fonts = DrawnFonts()
+        self._added_fonts: list[Path] = []
+        # libass does not keep the callback alive. It has no reference to the context, which would
+        # delay the end of the context, and the release of its memory, until the garbage collector.
+        self._message_callback = _make_message_callback(self._drawn_fonts.read_message)
+        _libass.ass_set_message_cb(ctypes.byref(self), self._message_callback, None)
 
         self.extract_fonts = False
         self.style_overrides = []
@@ -465,6 +493,19 @@ class Context(ctypes.Structure):
             data = f.read()
         # libass keeps its own copy of the data
         _libass.ass_add_font(ctypes.byref(self), basename(path).encode("utf-8"), data, len(data))
+        self._added_fonts.append(Path(path))
+
+    def _get_memory_fonts(self) -> list[Path]:
+        """Return the files of the fonts given to libass, by `add_font` or `fonts_dir`."""
+        fonts_dir = Path(os.fsdecode(self.fonts_dir)) if self.fonts_dir else None
+        return self._added_fonts + (list(fonts_dir.iterdir()) if fonts_dir and fonts_dir.is_dir() else [])
+
+    def get_drawn_font(self, family: str, weight: int, slant: int) -> str | None:
+        """Return the family of the font that libass drew for a requested one, already rendered.
+
+        It is another family when the requested one is missing. See `DrawnFonts.get_family`.
+        """
+        return self._drawn_fonts.get_family(family, weight, slant, self._get_memory_fonts())
 
     def make_renderer(self) -> 'Renderer':
         """ Make a renderer instance for rendering tracks. """
@@ -831,6 +872,9 @@ _libc.free.argtypes = [ctypes.c_void_p]
 _libass.ass_library_init.restype = ctypes.POINTER(Context)
 
 _libass.ass_library_done.argtypes = [ctypes.POINTER(Context)]
+
+_libass.ass_set_message_cb.argtypes = [ctypes.POINTER(Context), _MessageCallback, ctypes.c_void_p]
+_libass.ass_set_message_cb.restype = None
 
 _libass.ass_add_font.argtypes = [
     ctypes.POINTER(Context),

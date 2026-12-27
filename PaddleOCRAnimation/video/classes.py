@@ -1,6 +1,7 @@
 from PIL import Image
 from typing import TypedDict, Optional, Union
 from .sub.RendererClean import Box
+from .sub.line_style import LineStyle
 from .utilis import clean_label_text
 from ass import line
 import re
@@ -66,9 +67,19 @@ class MKVInfo(TypedDict):
 
 @dataclass
 class FrameToBoxEvent:
+    """One text line of an image.
+
+    Attributes:
+        Event (line.Dialogue): Subtitle event, with the text of this line only.
+        Boxes (Box): Box of the line.
+        baseline_Boxes (Optional[Box]): Same box, with its bottom side along the baseline.
+        style (Optional[LineStyle]): Font really drawn, weight and slant. None if unknown, as for
+            the images of a real VobSub.
+    """
     Event: line.Dialogue
     Boxes: Box
     baseline_Boxes: Optional[Box] = None
+    style: Optional[LineStyle] = None
 
     def to_transcription(self):
         text = re.sub(r'\{[^}]*\}', '', self.Event.text)
@@ -231,13 +242,25 @@ class eventWithPil:
             color=(0, 0, 0, 0)
         )
         new_image.paste(self.image, (max(padding[0],0), max(padding[1],0)), self.image)
-        self.image = new_image
+        self.replace_image(new_image, padding)
 
+    def replace_image(self, image: Image.Image, padding: tuple[int, int, int, int]) -> None:
+        """Replace the image by a version of itself that was cropped or enlarged, and move the boxes.
+
+        When an image is cropped then enlarged, both steps must be given at once: the boxes are only cut
+        by the sides of the final image, and not by those of the image in between.
+
+        Args:
+            image (Image.Image): The new image.
+            padding (tuple[int, int, int, int]): What the new image has more than the current one on each
+                side (left, top, right, bottom), in pixels. Negative where it was cropped.
+        """
+        self.image = image
         newevents = []
         for event in self.events:
-            event.Boxes.add_padding(padding=padding, image_size=new_image.size)
+            event.Boxes.add_padding(padding=padding, image_size=image.size)
             if event.baseline_Boxes is not None and event.baseline_Boxes is not event.Boxes:
-                event.baseline_Boxes.add_padding(padding=padding, image_size=new_image.size)
+                event.baseline_Boxes.add_padding(padding=padding, image_size=image.size)
             if event.Boxes.full_box != [[0, 0], [0, 0], [0, 0], [0, 0]]:
                 newevents.append(event)
         self.events = newevents
@@ -371,6 +394,9 @@ class dataset_image:
         Each line has the format:
             <image_path>\t[{"transcription": "...", "points": [[x1,y1], [x2,y2], ...]}, ...]
 
+        PaddleOCR only reads these two keys. The others are for our own tools: `baseline_points`,
+        and the look of the line (see `LineStyle.to_label`).
+
         Args:
             path (str | Path): Path to the output .txt file.
             remove_overrides (bool): if `True` will remove overrides in the text (ex: `{\\i1}`)
@@ -388,6 +414,8 @@ class dataset_image:
             line_doc = {"transcription": clean_label_text(text), "points": event.Boxes.full_box}
             if event.baseline_Boxes is not None:
                 line_doc['baseline_points'] = event.baseline_Boxes.full_box
+            if event.style is not None:
+                line_doc |= event.style.to_label()
             dict_list.append(line_doc)
         
         with open(path, mode='a', encoding='utf-8') as f:

@@ -90,7 +90,7 @@ Machine : RTX 4070 Ti Super 16 Go, 32 Go de DDR5.
 - **Problème 1, cas des « ... » :** le kernel est une bande fine au milieu de la hauteur de la ligne. Au-dessus des
   points de suspension, cette bande ne contient pas d'encre, puisque les points sont sur la ligne de base.
 - **Problème 1, convention des boîtes GT :**
-  - Le padding horizontal par défaut vaut 0,5 % de la *largeur* de la boîte, soit 0 px pour un mot court.
+  - Le padding horizontal par défaut valait 0,5 % de la *largeur* de la boîte, soit 0 px pour un mot court (corrigé).
   - L'étendue horizontale est calculée sur l'alpha `> 0`, entre 18 et 95 % de la hauteur de la ligne.
 - **Problème 1, échelle :** `EastRandomCropData` ramène toute ligne à 640 px de large maximum à l'entraînement, alors
   que l'éval se faisait en 1080p natif.
@@ -232,7 +232,7 @@ détection**, sauf nouveau problème trouvé à l'usage. La suite est la reconna
 
 ### Création du dataset
 
-- Réglages de départ, pas encore validés par un entraînement : `padding=0.1` (10 % de la hauteur de ligne) et
+- Réglages de départ : `padding=0.1` (10 % de la hauteur de ligne ; la droite est passée à 0,3 depuis, voir plus bas) et
   `p_timing=0.02` pour le train, `0.01` pour le test. Mesuré sur un essai réduit des 98 MKV (`p_timing=0.001`) :
   - Lignes exactes du rec v6 small officiel selon le padding (874 lignes, images à 720 px de large) : 58,6 % à 0,
     61,9 % à 0.05, 64,3 % à 0.1, 67,2 % à 0.15, 65,0 % à 0.2. L'écart entre 0.1 et 0.15 n'est plus significatif avec
@@ -253,6 +253,9 @@ détection**, sauf nouveau problème trouvé à l'usage. La suite est la reconna
 - **Corrigé :** `to_rec_dataset` enregistrait les crops rec avec le rouge et le bleu inversés (image BGR sauvegardée par
   PIL). PaddleOCR convertit lui-même en BGR à la lecture : les fichiers doivent garder leurs vraies couleurs. Les crops
   générés avant sont à refaire.
+- **Durée du découpage rec :** `to_rec_dataset` prenait une dizaine de minutes pour 32 370 images, car il les décodait toutes,
+  une par une, alors que 9 476 ont une ligne utile. Il saute maintenant les autres et utilise des threads : 13 s, avec des crops
+  identiques. Le `.txt` n'est écrit qu'à la fin : un découpage interrompu n'est plus pris pour un dataset complet.
 - S'il y a plusieurs pistes françaises, le choix est **aléatoire** : deux essais du même MKV peuvent différer.
 - **Temps de génération :** surtout du décodage vidéo (environ 80 % du CPU en HEVC et H.264), car chaque image oblige à
   repartir de l'image clé précédente. `FrameReader` décode une seule fois le passage commun à des instants proches, avec
@@ -280,6 +283,11 @@ détection**, sauf nouveau problème trouvé à l'usage. La suite est la reconna
 
 - libass remplace une police absente ou incomplète sans erreur, souvent par Noto Sans. Pour le voir : lignes
   `fontselect` du log, avec `ass_log_level='INFO'`.
+- Le champ `font` des étiquettes det donne la police dessinée, pas celle du style : « Myriad Pro Light SemiExt »,
+  « Jesaya Free » ou « Amaranth » deviennent `Noto Sans`. Vérifié sur 43 553 lignes de 160 pistes : aucune sans police.
+- L'italique d'une ligne diffère de celui de son style dans 6 % des cas, à cause des balises, et le gras dans 3 %. Une balise
+  vaut aussi pour les lignes suivantes : `split_dialogue` la recopie.
+- Les datasets générés avant ce champ (26 décembre 2026) ne l'ont pas, et il ne peut pas être retrouvé après coup.
 - Les polices d'un MKV ne servent qu'à cet épisode. Celles du tirage aléatoire viennent du dépôt
   (`PaddleOCRAnimation/libs/fonts`), et non plus du système.
 - Une police sans « € » est acceptée (libass le dessine avec une autre police). Une police qui dessine le même faux glyphe
@@ -428,18 +436,35 @@ Même config que `02_polices`, sur le dataset régénéré : 15 % d'anglais, cro
 
   Marge droite médiane, pour un crop de 48 px de haut : 3,6 px, 7,3 px et 8,0 px. Les deux det rendent à peu près la marge
   apprise.
-- **Prochain essai :** agrandir les boîtes du det à droite seulement, de 0,1 à environ 0,25 fois la hauteur du texte. Marge
-  fixe : une cible aléatoire serait apprise de façon floue. Les logiciels ne la règlent pas. L'essai fait en v5 (« agrandir
-  toutes les boîtes ») datait d'avant les kernels calibrés.
+- **Choix : marge à droite de 0,3 fois la hauteur du texte** (`padding=(0.1, 0.1, 0.3, 0.1)`), pas encore validé par un
+  entraînement. Fixe (une cible aléatoire serait apprise de façon floue) et sur toutes les lignes, pas seulement celles en
+  « ... ». L'essai fait en v5 (« agrandir toutes les boîtes ») datait d'avant les kernels calibrés. Mesuré sur 754 lignes de
+  test (images vidéo à 720 px de large, boîtes GT), seule la marge à droite change :
 
-### Fonctions de marge existantes (relues, pas encore modifiées)
+  | marge à droite | 0,1 | 0,2 | 0,25 | 0,3 | 0,4 | 0,6 |
+  |---|---|---|---|---|---|---|
+  | « ... » finaux mal lus sur 76, rec officiel | 18 | 9 | 6 | 3 | 3 | 1 |
+  | rec `02`, epoch 9 | 14 | 3 | 2 | 1 | 1 | 1 |
+  | rec `03`, epoch 15 | 14 | 2 | 2 | 1 | 2 | 2 |
+  | autres lignes fausses sur 678, rec `02` | 38 | 38 | 36 | 36 | 39 | 36 |
+  | rec `03` | 37 | 37 | 36 | 40 | 39 | 39 |
+- **Corrigé, VobSub recadrés :** la boîte était coupée au bord de l'image recadrée, avant l'ajout du cadre de Subtitle Edit
+  qui redonne la place. Environ 60 % des lignes recadrées auraient eu une marge trop courte (moins de 0,25). Les boîtes sont
+  maintenant calculées sur l'image entière, puis déplacées une seule fois (`crop_and_add_border`). Vérifié sur 5 DVD (Master
+  Keaton, Lupin, Gokusen, Dears, Excel Saga), 1 703 lignes : plus aucune trop courte avec le cadre ou en noir sur blanc. Sans
+  cadre, la boîte s'arrête au bord de l'image, car la place n'existe pas.
+- **Corrigé :** recadrer une image par le bas aplatissait le bord incliné de `baseline_points` (`Box.add_padding`).
 
-- `padded_box_from_xyxy` : en ratio par côté, la gauche et la droite sont en proportion de la **largeur**. À compléter.
+### Fonctions de marge
+
+- Marge des boîtes : un seul calcul, `padding_to_pixels` (`video/sub/box.py`). Les ratios sont toujours en proportion de la
+  **hauteur**, même à gauche et à droite.
+
+Encore à revoir, dans les crops rec (`detDataset.to_rec_dataset`) :
 - `randomize_padding_each_side` (crops rec) : pixels fixes (-3 à +11), donc bien plus fort sur un petit texte. À passer en
   proportion de la hauteur.
 - `randomize__each_point` : presque inutile, car PaddleX reprend le plus petit rectangle qui contient les 4 points.
 - `simulate_tilt` : n'agit que sur 2 % des crops (deux tirages à la suite).
-- `change_box_size` et `dynamic_padding` : sans effet dans la génération actuelle. À supprimer.
 
 ### `RecConAug`, mesuré sur ce train
 
@@ -461,11 +486,115 @@ Augmentation de PaddleOCR, présente dans la config officielle : elle colle un o
 - Avant, `style_transform` tirait une police parmi les 87 familles installées sur le PC, toutes avec la même chance.
 - **Critère automatique écarté :** noter les polices par les erreurs du rec officiel repère Uncial Antiqua ou Pirata One, mais
   pas MedievalSharp ni Knewave, et accuse Montserrat Alternates à tort.
-- **Fait :** 40 familles libres dans le dépôt (24,7 Mo), en trois groupes. On tire le groupe (`font_group_weights`), puis une
-  famille de ce groupe. Par défaut : `standard` 80 %, `stylized` 17 %, `decorative` 3 %. Ces valeurs sont un choix de départ,
-  **pas encore validé par un entraînement**. Le det et le rec gardent les mêmes images.
+- **Fait :** 51 familles libres dans le dépôt (30,1 Mo), en quatre groupes. On tire le groupe (`font_group_weights`), puis une
+  famille de ce groupe. Par défaut : `standard` 76 %, `stylized` 17 %, `monospace` 4 %, `decorative` 3 %. Ces valeurs sont un
+  choix de départ, **pas encore validé par un entraînement**. Le det et le rec gardent les mêmes images.
 - **Polices Microsoft :** Trebuchet, Arial et Verdana sont la police principale de 57 % des 141 pistes `.ass`. Non libres, elles
   ne sont pas dans le dépôt, mais les MKV les fournissent souvent. Équivalents : Liberation Sans (Arial) et DejaVu Sans
   (Verdana). Trebuchet n'en a pas de très proche.
 - La police ne change que si le sous-titre est seul à l'écran et dans le style dominant de la piste : 79 % des instants. Jamais
   dans certains épisodes, où le style des panneaux est dominant (Monogatari, Houseki no Kuni).
+
+## Cinquième fine-tune du rec v6 (`05_marge_droite`, 27 décembre 2026)
+
+Même config que `03`, sur le dataset à marge droite de 0,3 et polices du dépôt (46 familles, avant l'ajout ci-dessous). Une seule
+graine. Meilleure epoch : 15.
+
+- **Le bond de l'accuracy (91,0 à 95,9 %) vient surtout du nouveau test** : `03` y fait 94,4 %. À marge égale, lignes fausses sur
+  1 331 : 313 pour l'officiel, 57 pour `02`, 50 pour `03`, 46 pour `05`.
+- **Vrais VobSub** (7 titres français, 3 épisodes de Yugo ; lignes en couleur et isolées, seules les divergences entre modèles
+  sont vérifiées). « Élargie » : la boîte du det `03_mosaiques`, agrandie à droite pour simuler un det réentraîné.
+
+  | lignes fausses | officiel | `02`, epoch 9 | `03`, epoch 15 | `05`, epoch 15 |
+  |---|---|---|---|---|
+  | français (2 207), marge du det | 166 | 32 | 36 | 40 |
+  | français, marge élargie | 217 | 16 | 15 | 19 |
+  | Yugo (836), marge du det | 10 | 32 | 11 | 13 |
+  | Yugo, marge élargie | 6 | 28 | 5 | 6 |
+
+  En français, les écarts entre `02`, `03` et `05` peuvent être du hasard. Les « ... » dépendent de la marge donnée par le det :
+  sur 269, `05` en rate 27, contre 2 avec la marge élargie.
+- **Régression sur les polices à chasse fixe :** 43 % de lignes fausses (`03` : 3 %), surtout des espaces perdus après la
+  ponctuation. Le dépôt n'en avait pas, alors que les anciens datasets tiraient parmi celles du PC. D'où le groupe `monospace`
+  (Liberation Mono, DejaVu Sans Mono). Effet à vérifier au prochain entraînement.
+- **Libre Franklin ajoutée** pour l'usage réel (12 titres sur environ 150 dans les `.ass` des disques), pas pour une erreur mesurée.
+- **Ne pas avoir de police non libre dans le dépôt n'est pas un problème mesurable :** sur les lignes de test dont la police vient
+  du MKV et n'a jamais été vue au train, `05` fait 14 erreurs sur 605, contre 16 pour `03`
+  et 80 pour l'officiel. À nuancer : 478 de ces lignes sont en Clockmaker (3 erreurs). Sur les 127 autres, il y en a 11, presque
+  toutes sur des polices fantaisie. De plus, les MKV en apportent déjà : 39 % des lignes
+  du train sont dans une police Microsoft, Adobe ou Linotype courante.
+
+## Sixième fine-tune du rec v6 (`06_polices_mono`, 27 décembre 2026)
+
+Config de `05`, sur le dataset régénéré avec les 49 familles. Une seule graine. Meilleure epoch : 12 (94,2 % sur un test
+régénéré, donc à ne pas comparer aux 95,9 % de `05`). Lignes fausses, sur les mêmes images :
+
+| | officiel | `03`, epoch 15 | `04`, epoch 15 | `05`, epoch 15 | `06`, epoch 12 |
+|---|---|---|---|---|---|
+| test de `05`, 720 px (1 331) | 313 | 50 | 61 | 46 | 48 |
+| test de `06`, 720 px (1 385) | 356 | 62 | 63 | 72 | 74 |
+| test de `06`, marge droite réduite | 369 | 81 | 95 | 90 | 103 |
+| DVD (3 043), marge du det | 176 | 47 | 55 | 53 | 61 |
+| DVD, marge élargie | 223 | 20 | 18 | 25 | 20 |
+| chasse fixe ajoutée au dépôt | 16 % | 1 % | 2 % | 39 % | 4 % |
+| chasse fixe absente du dépôt | 25 % | 5 % | 3 % | 45 % | 17 % |
+
+- **Les polices à chasse fixe corrigent une bonne part de la régression, pas toute.** Courier New et Nimbus Mono restent mal lues.
+  `03` et `04` sont avantagés ici : leurs polices étaient tirées parmi celles du PC, dont celles du banc.
+- **Ailleurs, aucun gain :** les écarts entre `05` et `06` peuvent être du hasard.
+- **Avec la marge du det actuel, `03` est devant** (47 contre 61 sur DVD, p = 0,04), mais `04`, même recette avec une autre graine,
+  en fait 55. Avec la marge élargie, tous se valent.
+- La marge donnée par le det compte plus que le choix entre ces modèles rec : 61 erreurs contre 20 pour `06`.
+
+## Cinquième run du det v6 (`05_marge_droite`, det, 27 décembre 2026) : modèle retenu
+
+Config de `03_mosaiques`, dataset à marge droite de 0,3 et 49 familles. Les trois epochs sont proches, l'epoch 3 est retenue.
+
+| | officiel | `03`, epoch 3 | `05`, epoch 3 |
+|---|---|---|---|
+| lignes trouvées à 720 px (1 209) | 98,3 % | 96,9 % | 97,4 % |
+| rappel sur les mosaïques, à 960 px | 95,4 % | 97,4 % | 97,2 % |
+| boîtes sur du décor, 720 px | non classées | 6 | 6 |
+| boîtes sur du décor, taille d'origine | non classées | 33 | 51 |
+| marge droite médiane, 720 px (visée : 0,3) | 0,03 | 0,14 | 0,27 |
+| marge gauche médiane, 720 px (visée : 0,1) | 0,11 | 0,20 | 0,30 |
+| « ... » finaux mal lus, vidéo à 720 px (132), rec `03` | 37 | 25 | 7 |
+| « ... » finaux mal lus, DVD (269), rec `03` | 64 | 25 | 3 |
+| lignes fausses, vidéo à 720 px (1 209), rec `03` | 126 | 135 | 106 |
+| lignes fausses, DVD (3 043), rec `03` | 165 | 47 | 34 |
+
+- **Rec à utiliser avec :** `03`, epoch 15. Le `06`, epoch 12, fait 108 et 43 lignes fausses : l'écart peut être du hasard.
+- Fausses boîtes classées à l'œil. Le test ne contient que trois séries (Utena, Nichijou, Kaiji). Le décor pris pour du texte est
+  surtout fait de petits détails : pupilles, boutons, traits de joue.
+- **La marge gauche a grandi aussi, sans l'avoir demandé.** Cause probable : `Fliplr` retourne une image sur deux avec ses
+  étiquettes, donc la grande marge passe à gauche. Pas d'effet néfaste mesuré. Candidat pour un prochain run : retirer `Fliplr`,
+  car du texte en miroir n'existe pas à l'usage.
+- **« ... » en début de ligne :** aucune coupure sur 96 phrases dessinées avec et sans, à 720 px (l'officiel en tronque 7).
+- **Défaut déjà présent dans `03` :** sur les DVD isolés (noir sur blanc), une première ligne courte au-dessus d'une longue est
+  parfois ratée : 12 lignes sur 4 782 (`03` : 13, officiel : 0). Aucune sur les images en couleur.
+- L'échantillon de 3 043 lignes de DVD vient des boîtes de `03` : il ne contient pas les lignes que `03` rate.
+
+## Police calligraphique de Yugo, et ajout de Radley et Rosarivo (27 décembre 2026)
+
+Mesuré sur les hardsubs VOSTFR de Yugo (épisodes 1 et 2, 747 lignes de dialogue), lus par VideOCR. La référence est cet OCR,
+corrigé en le comparant aux images : quelques erreurs ont pu y rester.
+
+- **Lignes fausses, det + rec :** 96 pour les modèles officiels, 22 pour det `05` + rec `06`. Le fine-tuning corrige donc la plupart
+  des erreurs. Celles qui restent (`I` lu `l`, « rn » lu « m », `1` lu `I`, « 70 » lu « 7o ») existent aussi dans le rec officiel.
+- **La police est Calligraphic 421 BT** (Bitstream, non libre), confirmée en la superposant à la vidéo. Le train n'en a que 114 boîtes,
+  toutes de Sayonara Zetsubou Sensei. Ne pas en ajouter : Yugo reste ainsi un test de ce style de police.
+- **Choix des polices libres :** 1 021 phrases dessinées avec chacune, sur des fonds de la vidéo. Le flou et le contour sont réglés
+  pour retrouver le taux d'erreur de la vraie vidéo. Rec `06`, caractères ratés :
+
+  | | lignes fausses | `I` (139) | « rn » (43) | chiffres (71) |
+  |---|---|---|---|---|
+  | Calligraphic 421 | 6,9 % | 16 | 10 | 30 |
+  | Rosarivo | 17,6 % | 20 | 16 | 19 |
+  | Radley | 1,6 % | 0 | 0 | 33 |
+  | Philosopher (déjà au dépôt) | 8,3 % | 10 | 3 | 0 |
+  | Della Respira | 8,8 % | 0 | 0 | 6 |
+  | Liberation Sans | 2,1 % | 0 | 4 | 0 |
+
+- **Ajoutées à `stylized` :** Rosarivo et Radley. **Écartée :** Della Respira, la plus proche à l'œil, mais elle n'a ni `…`, ni `’`,
+  ni `”`, et ne reproduit pas ces erreurs. Une police qui ressemble n'est pas forcément une police qui piège le modèle.
+- **Effet pas encore validé par un entraînement.** Chacune n'a qu'environ 0,8 % des tirages : c'est peut-être trop peu.
